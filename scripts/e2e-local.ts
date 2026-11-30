@@ -48,7 +48,7 @@ try {
   log('api up');
 
   // provider: sign in, register, post bond, start the agent daemon
-  const provWallet = signerFromKey();
+  const provWallet = signerFromKey(undefined, { allowEphemeral: true });
   const agentKey = generatePrivateKey();
   const agent = signerFromKey(agentKey);
   const prov = createClient({ baseUrl: URL_ });
@@ -62,7 +62,7 @@ try {
   start('agent', 'daemons/provider-agent.ts', { ATTESTA_URL: URL_, PROVIDER_API_KEY: plogin.api_key, AGENT_PRIVATE_KEY: agentKey, NODE_ID: 'node-e2e', GPU_UUIDS: uuids.join(','), MEASUREMENT: 'sha256:e2e', SKU: 'H100', SIMULATE: '1' });
 
   // buyer
-  const buyerWallet = signerFromKey();
+  const buyerWallet = signerFromKey(undefined, { allowEphemeral: true });
   const buyer = createClient({ baseUrl: URL_ });
   const bch = await buyer.auth.challenge(buyerWallet.address);
   await buyer.auth.login(bch.nonce, await buyerWallet.signText(bch.message));

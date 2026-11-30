@@ -78,3 +78,82 @@ test('fake Bull enforces stream rules: arbiter pauses, only payer cancels, nothi
   assert.equal(s.status, 'cancelled');
   assert.equal(s.vested, '3');
 });
+
+// ---- live boot safety: persistent, unique role wallets (no network: every check runs before any I/O)
+import { createApp } from '../src/app.ts';
+import { Panel } from '../src/trust/panel.ts';
+import { signerFromKey } from '../src/trust/signing.ts';
+
+const k = (b: string) => `0x${b.repeat(32)}`;
+const KEYS = { exec: k('11'), v1: k('21'), v2: k('22'), v3: k('23'), fac: k('31') };
+const addr = (key: string) => signerFromKey(key).address;
+const TREASURY = addr(k('41'));
+const liveCfg = (over: Record<string, unknown> = {}) => ({
+  bullMode: 'http',
+  executorPrivateKey: KEYS.exec,
+  treasuryAddress: TREASURY,
+  verifierKeys: [KEYS.v1, KEYS.v2, KEYS.v3],
+  akash: { mode: 'off' },
+  x402: { mode: 'off' },
+  ...over,
+});
+const boot = (over: Record<string, unknown> = {}) => createApp({ dbPath: ':memory:', cfg: liveCfg(over) as any });
+const noKeyIn = (re: RegExp) => (e: unknown) => {
+  const m = (e as Error).message;
+  assert.match(m, re);
+  for (const key of Object.values(KEYS)) assert.ok(!m.includes(key) && !m.includes(key.slice(2)), 'error message must not contain key material');
+  return true;
+};
+
+test('signerFromKey: no key throws unless a throwaway key is explicitly allowed', () => {
+  assert.throws(() => signerFromKey(), /missing private key/);
+  assert.throws(() => signerFromKey(''), /missing private key/);
+  assert.throws(() => signerFromKey('0xnothex'), /invalid private key/);
+  assert.match(signerFromKey(undefined, { allowEphemeral: true }).address, /^0x[0-9a-fA-F]{40}$/);
+  assert.equal(signerFromKey(KEYS.v1).address, addr(KEYS.v1));
+});
+
+test('panel: live seats need exactly three different keys; ephemeral only when allowed', () => {
+  assert.throws(() => new Panel([]), /exactly 3/);
+  assert.throws(() => new Panel([KEYS.v1, KEYS.v2]), /exactly 3/);
+  assert.throws(() => new Panel([KEYS.v1, KEYS.v1, KEYS.v2]), /different keys/);
+  assert.equal(new Panel([KEYS.v1, KEYS.v2, KEYS.v3]).seats[0]!.signer.address, addr(KEYS.v1));
+  assert.equal(new Panel([], { allowEphemeral: true }).seats.length, 3);
+  assert.throws(() => new Panel([KEYS.v1], { allowEphemeral: true }), /or be empty/);
+});
+
+test('BULL_MODE=http refuses to boot without exactly three VERIFIER_KEYS', () => {
+  assert.throws(() => boot({ verifierKeys: [] }), noKeyIn(/requires VERIFIER_KEYS.*got 0/));
+  assert.throws(() => boot({ verifierKeys: [KEYS.v1, KEYS.v2] }), noKeyIn(/requires VERIFIER_KEYS.*got 2/));
+});
+
+test('http boot refuses a missing executor key or a zero/placeholder treasury', () => {
+  assert.throws(() => boot({ executorPrivateKey: '' }), noKeyIn(/EXECUTOR_PRIVATE_KEY/));
+  assert.throws(() => boot({ treasuryAddress: '0x' + '0'.repeat(40) }), noKeyIn(/TREASURY_ADDRESS must be a real, non-zero wallet/));
+  assert.throws(() => boot({ treasuryAddress: '' }), noKeyIn(/TREASURY_ADDRESS/));
+});
+
+test('http boot refuses executor == treasury', () => {
+  assert.throws(() => boot({ treasuryAddress: addr(KEYS.exec) }), noKeyIn(/executor and treasury are the same address/));
+});
+
+test('http boot refuses executor == Attesta panel seat', () => {
+  assert.throws(() => boot({ verifierKeys: [KEYS.exec, KEYS.v2, KEYS.v3] }), noKeyIn(/executor and Attesta panel seat are the same address/));
+});
+
+test('X402_MODE=http requires a facilitator key that is its own wallet', () => {
+  assert.throws(() => boot({ x402: { mode: 'http', facilitatorKey: '' } }), noKeyIn(/X402_FACILITATOR_PRIVATE_KEY/));
+  assert.throws(() => boot({ x402: { mode: 'http', facilitatorKey: KEYS.exec } }), noKeyIn(/executor and x402 facilitator are the same address/));
+  assert.throws(() => boot({ x402: { mode: 'http', facilitatorKey: KEYS.v1 } }), noKeyIn(/Attesta panel seat and x402 facilitator are the same address/));
+  assert.throws(() => boot({ bullMode: 'fake', verifierKeys: [], x402: { mode: 'http', facilitatorKey: KEYS.fac }, treasuryAddress: '0x' + '0'.repeat(40) }), noKeyIn(/TREASURY_ADDRESS.*X402_MODE=http/));
+});
+
+test('a correct http config passes the boot checks without touching the network', () => {
+  const app = boot({ x402: { mode: 'http', facilitatorKey: KEYS.fac } });
+  assert.equal(app.cfg.bullMode, 'http');
+});
+
+test('fake mode still boots with no keys at all (ephemeral panel)', () => {
+  const app = createApp({ dbPath: ':memory:', cfg: { bullMode: 'fake', verifierKeys: [], executorPrivateKey: '', akash: { mode: 'off' }, x402: { mode: 'off' } } as any });
+  assert.equal(app.cfg.bullMode, 'fake');
+});

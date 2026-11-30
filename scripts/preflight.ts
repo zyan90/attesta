@@ -81,6 +81,11 @@ if (live.akash) {
   add(ok ? 'PASS' : 'FAIL', 'Akash settlement wallet', ok ? cfg.akash.payoutAddress : 'AKASH_PAYOUT_ADDRESS missing');
   if (ok) roles.akashPayout = cfg.akash.payoutAddress;
 }
+const vk = cfg.verifierKeys;
+const vAddrs = vk.map(keyAddr);
+const vOk = vk.length === LOCKED.panel.size && vAddrs.every(Boolean) && new Set(vAddrs.map((a) => a!.toLowerCase())).size === LOCKED.panel.size;
+add(vOk ? 'PASS' : live.bull ? 'FAIL' : 'WARN', 'verifier panel keys', vOk ? vAddrs.join(', ') : `VERIFIER_KEYS needs ${LOCKED.panel.size} distinct keys (required for BULL_MODE=http; otherwise seat identities change on every restart)`);
+if (vOk) roles.attestaSeat = vAddrs[0]!; // the disclosed Attesta seat votes; it must not also relay, receive fees or pay gas
 const entries = Object.entries(roles);
 const clash = entries.flatMap(([a, x], i) => entries.slice(i + 1).filter(([, y]) => sameAddr(x, y)).map(([b]) => `${a}=${b}`));
 if (entries.length > 1) add(clash.length ? 'FAIL' : 'PASS', 'wallet roles are distinct', clash.length ? `same wallet used for ${clash.join(', ')}` : entries.map(([k]) => k).join(', '));
@@ -92,10 +97,6 @@ for (const [role, addr] of entries.filter(([r]) => r === 'executor' || r === 'fa
     add('FAIL', `${role} gas balance`, (e as Error).message.split('\n')[0]!);
   }
 }
-const vk = (process.env.VERIFIER_KEYS ?? '').split(',').filter(Boolean);
-const vAddrs = vk.map(keyAddr);
-const vOk = vk.length === 3 && vAddrs.every(Boolean) && new Set(vAddrs.map((a) => a!.toLowerCase())).size === 3;
-add(vOk ? 'PASS' : live.bull ? 'FAIL' : 'WARN', 'verifier panel keys', vOk ? vAddrs.join(', ') : 'VERIFIER_KEYS needs 3 distinct keys, or seat identities change on every restart');
 
 // ---------------------------------------------------------------- Bull
 if (live.bull) {

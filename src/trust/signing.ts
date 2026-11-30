@@ -22,8 +22,20 @@ export interface Signer {
   signTypedData(td: any): Promise<string>;
 }
 
-export function signerFromKey(pk?: string): Signer {
-  const account = privateKeyToAccount((pk || generatePrivateKey()) as Hex);
+export const isPrivateKey = (k: unknown): k is string => typeof k === 'string' && /^0x[0-9a-fA-F]{64}$/.test(k);
+
+/**
+ * A signer for a configured key. Without a key it throws, unless the caller explicitly allows a
+ * throwaway key (fake modes and tests): production identities must survive restarts.
+ * Error messages never contain key material.
+ */
+export function signerFromKey(pk?: string, opts: { allowEphemeral?: boolean } = {}): Signer {
+  if (!pk) {
+    if (!opts.allowEphemeral) throw new Error('missing private key (a generated key is only allowed in fake modes and tests)');
+    pk = generatePrivateKey();
+  }
+  if (!isPrivateKey(pk)) throw new Error('invalid private key: expected 0x followed by 64 hex characters');
+  const account = privateKeyToAccount(pk as Hex);
   return {
     address: account.address,
     sign: (domain, body) => account.signMessage({ message: digestMessage(domain, body) }),

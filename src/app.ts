@@ -7,6 +7,7 @@ import { HttpBull, type BullClient } from './settlement/bull.ts';
 import { FakeBull } from './settlement/fakeBull.ts';
 import { ChainExecutor, FakeExecutor, type Executor } from './settlement/executor.ts';
 import { Panel } from './trust/panel.ts';
+import { isPrivateKey, signerFromKey } from './trust/signing.ts';
 import { DenylistSource } from './trust/screening.ts';
 import { AkashAdapter } from './adapters/akash/adapter.ts';
 import { HttpAkash, type AkashClient } from './adapters/akash/client.ts';
@@ -55,23 +56,45 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
     if (cfg.bullMode === 'http') throw new Error('Bull has no Robinhood testnet deployment: use BULL_MODE=fake on CHAIN_NETWORK=robinhood-testnet (Bull is tested on mainnet with small amounts)');
     if (cfg.x402.mode === 'http' && !isAddress(NETWORK.usdg)) throw new Error('CHAIN_NETWORK=robinhood-testnet needs USDG_ADDRESS (deploy one with scripts/testnet/deploy-test-usdg.ts)');
   }
-  const store = new Store(opts.dbPath ?? cfg.dbPath);
+  // ---- live-safety checks: all before the database is opened, and no message ever contains a key
+  const httpBull = cfg.bullMode === 'http';
+  const httpX402 = cfg.x402.mode === 'http';
+  const zeroAddr = (a: string) => !isAddress(a) || /^0x0+$/i.test(a) || /^0x0{30,}/i.test(a);
+  if (httpBull && cfg.verifierKeys.length !== LOCKED.panel.size) {
+    throw new Error(`BULL_MODE=http requires VERIFIER_KEYS: exactly ${LOCKED.panel.size} 0x private keys, one per panel seat (the first is the disclosed Attesta seat); got ${cfg.verifierKeys.length}`);
+  }
+  if (httpBull && !isPrivateKey(cfg.executorPrivateKey)) throw new Error('BULL_MODE=http requires EXECUTOR_PRIVATE_KEY (the stream arbiter)');
+  if (httpX402 && !isPrivateKey(cfg.x402.facilitatorKey)) throw new Error('X402_MODE=http requires X402_FACILITATOR_PRIVATE_KEY (pays settlement gas)');
+  if ((httpBull || httpX402) && zeroAddr(cfg.treasuryAddress)) throw new Error(`TREASURY_ADDRESS must be a real, non-zero wallet when ${httpBull ? 'BULL_MODE' : 'X402_MODE'}=http`);
+  if (cfg.akash.mode === 'http' && !isPrivateKey(cfg.akash.agentKey)) throw new Error('AKASH_MODE=http requires AKASH_AGENT_KEY (signs Akash lease attestations and meters)');
+  if (cfg.bullPartnerRef && !isAddress(cfg.bullPartnerRef)) throw new Error('BULL_PARTNER_REF must be a 0x address');
+
   let bull: BullClient;
   let executor: Executor;
   let fakeBull: FakeBull | undefined;
-  if (cfg.bullMode === 'http') {
-    // Fail fast on unsafe live config: fees must go to a real treasury that is not the executor.
-    if (!isAddress(cfg.treasuryAddress) || /^0x0{30,}/i.test(cfg.treasuryAddress)) throw new Error('TREASURY_ADDRESS must be set to a real wallet when BULL_MODE=http');
-    if (cfg.bullPartnerRef && !isAddress(cfg.bullPartnerRef)) throw new Error('BULL_PARTNER_REF must be a 0x address');
+  if (httpBull) {
     bull = new HttpBull(cfg.bullApiBase, cfg.bullPartnerRef);
     executor = new ChainExecutor(cfg, bull);
-    if (sameAddr(executor.address, cfg.treasuryAddress)) throw new Error('the executor wallet must not be the treasury');
   } else {
     fakeBull = new FakeBull(clock);
     bull = fakeBull;
     executor = new FakeExecutor(fakeBull, cfg.executorAddress);
   }
-  const panel = new Panel((process.env.VERIFIER_KEYS ?? '').split(',').filter(Boolean));
+  // generated seat keys only in fake mode: live receipts need panel identities that survive restarts
+  const panel = new Panel(cfg.verifierKeys, { allowEphemeral: !httpBull });
+  // every money role is a different wallet: executor (arbiter), treasury (payee), facilitator (gas), Attesta seat (voter)
+  const roles: [string, string][] = [
+    ['executor', executor.address],
+    ['treasury', cfg.treasuryAddress],
+    ['Attesta panel seat', panel.seats[0]!.signer.address],
+  ];
+  if (httpX402) roles.push(['x402 facilitator', signerFromKey(cfg.x402.facilitatorKey).address]);
+  for (let i = 0; i < roles.length; i++) {
+    for (let j = i + 1; j < roles.length; j++) {
+      if (sameAddr(roles[i]![1], roles[j]![1])) throw new Error(`wallet roles must be different wallets: ${roles[i]![0]} and ${roles[j]![0]} are the same address`);
+    }
+  }
+  const store = new Store(opts.dbPath ?? cfg.dbPath);
   const market = new Market({ cfg, store, clock, bull, executor, panel, sanctions: new DenylistSource(cfg.sanctionsDenylist), ...(opts.log ? { log: opts.log } : {}) });
 
   let akash: AkashAdapter | undefined;
@@ -98,7 +121,6 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
   if (cfg.x402.mode !== 'off') {
     let chain: X402Chain;
     if (cfg.x402.mode === 'http') {
-      if (!isAddress(cfg.treasuryAddress) || /^0x0{30,}/i.test(cfg.treasuryAddress)) throw new Error('TREASURY_ADDRESS must be set to a real wallet when X402_MODE=http (it receives x402 payments)');
       chain = new HttpChain(cfg.rpcUrl, cfg.x402.facilitatorKey);
     } else {
       x402Chain = new FakeChain();

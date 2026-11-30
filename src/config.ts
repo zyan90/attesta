@@ -90,6 +90,8 @@ export interface Config {
   bullPartnerRef: string;
   rpcUrl: string;
   executorPrivateKey: string;
+  /** Panel seat keys, seat 0 = the disclosed Attesta seat. Exactly three when BULL_MODE=http. */
+  verifierKeys: string[];
   executorAddress: string;
   treasuryAddress: string;
   // pending defaults
@@ -158,6 +160,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     bullPartnerRef: str(env.BULL_PARTNER_REF, ''),
     rpcUrl: str(env.ROBINHOOD_RPC_URL, NETWORK.rpc),
     executorPrivateKey: str(env.EXECUTOR_PRIVATE_KEY, ''),
+    verifierKeys: list(env.VERIFIER_KEYS),
     executorAddress: str(env.EXECUTOR_ADDRESS, '0x000000000000000000000000000000000000E1EC'),
     treasuryAddress: str(env.TREASURY_ADDRESS, '0x000000000000000000000000000000000000A77E'),
     intervalSeconds: num(env.INTERVAL_SECONDS, 15 * 60),
@@ -199,5 +202,11 @@ function validate(cfg: Config): Config {
     if (!/^\d+(\.\d{1,6})?$/.test(v) || Number(v) <= 0) fail(`${k} must be a positive USDG amount, got "${v}"`);
   }
   if (cfg.x402.maxTimeoutSeconds < 30 || cfg.x402.maxTimeoutSeconds > 600) fail('X402_MAX_TIMEOUT_SECONDS must be 30-600');
+  // key formats only; which keys a mode requires is enforced at boot (app.ts). Never echo key values.
+  const key = /^0x[0-9a-fA-F]{64}$/;
+  if (cfg.verifierKeys.some((k) => !key.test(k))) fail('VERIFIER_KEYS must be comma-separated 0x private keys (64 hex characters each)');
+  for (const [k, v] of Object.entries({ EXECUTOR_PRIVATE_KEY: cfg.executorPrivateKey, X402_FACILITATOR_PRIVATE_KEY: cfg.x402.facilitatorKey, AKASH_AGENT_KEY: cfg.akash.agentKey })) {
+    if (v && !key.test(v)) fail(`${k} must be a 0x private key (64 hex characters)`);
+  }
   return cfg;
 }

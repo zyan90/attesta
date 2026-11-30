@@ -41,7 +41,7 @@ test('paid quote: verified, settled to the treasury, served with PAYMENT-RESPONS
   const chain = w.app.x402Chain!;
   try {
     await w.addProvider();
-    const agent = signerFromKey();
+    const agent = signerFromKey(undefined, { allowEphemeral: true });
     chain.fund(agent.address, 5_000_000n);
     const { required } = await unpaid(w, '/x402/v1/quotes', QUOTE);
     const payload = await createPaymentPayload(agent, required!, required!.accepts[0]!, Math.floor(w.clock.now() / 1000));
@@ -68,7 +68,7 @@ test('tampered or foreign payments are refused with the spec error codes', async
   const chain = w.app.x402Chain!;
   try {
     await w.addProvider();
-    const agent = signerFromKey();
+    const agent = signerFromKey(undefined, { allowEphemeral: true });
     chain.fund(agent.address, 5_000_000n);
     const { required } = await unpaid(w, '/x402/v1/quotes', QUOTE);
     const now = Math.floor(w.clock.now() / 1000);
@@ -86,7 +86,7 @@ test('tampered or foreign payments are refused with the spec error codes', async
     redirected.payload.permit2Authorization.witness.to = agent.address;
     assert.deepEqual(await err(redirected), { status: 402, error: 'invalid_exact_evm_payload_recipient_mismatch' });
     // signed by someone else
-    const other = signerFromKey();
+    const other = signerFromKey(undefined, { allowEphemeral: true });
     const forged = await createPaymentPayload(other, required!, required!.accepts[0]!, now);
     forged.payload.permit2Authorization.from = agent.address;
     assert.deepEqual(await err(forged), { status: 402, error: 'invalid_exact_evm_payload_signature' });
@@ -109,12 +109,12 @@ test('412 when Permit2 is not approved; 402 insufficient_funds when the wallet i
     await w.addProvider();
     const { required } = await unpaid(w, '/x402/v1/quotes', QUOTE);
     const now = Math.floor(w.clock.now() / 1000);
-    const noApproval = signerFromKey();
+    const noApproval = signerFromKey(undefined, { allowEphemeral: true });
     chain.fund(noApproval.address, 5_000_000n, false);
     const r1 = await paidRaw(w, '/x402/v1/quotes', QUOTE, b64(await createPaymentPayload(noApproval, required!, required!.accepts[0]!, now)));
     assert.equal(r1.status, 412);
     assert.equal(((await r1.json()) as any).error.code, 'PERMIT2_ALLOWANCE_REQUIRED');
-    const broke = signerFromKey();
+    const broke = signerFromKey(undefined, { allowEphemeral: true });
     chain.fund(broke.address, 10n);
     const r2 = await paidRaw(w, '/x402/v1/quotes', QUOTE, b64(await createPaymentPayload(broke, required!, required!.accepts[0]!, now)));
     assert.equal(r2.status, 402);
@@ -129,7 +129,7 @@ test('a request that cannot be served fails before payment (no charge)', async (
   const chain = w.app.x402Chain!;
   try {
     await w.addProvider();
-    const agent = signerFromKey();
+    const agent = signerFromKey(undefined, { allowEphemeral: true });
     chain.fund(agent.address, 5_000_000n);
     const client = createClient({ baseUrl: w.url });
     await assert.rejects(client.x402.quote({ sku: 'H100', gpus: 3, trust_class: 'bonded_attested', hours: 6 } as any, agent), (e: any) => e.status === 409 && e.code === 'inventory_unavailable');
@@ -154,7 +154,7 @@ test('paid hold: bound to the payer wallet, outlives the 60 s quote TTL, other w
     assert.equal(h.data.held_for, w.buyer.signer.address.toLowerCase());
     assert.equal(h.payment?.success, true);
     // another signed-in wallet cannot launch on the hold
-    const other = signerFromKey();
+    const other = signerFromKey(undefined, { allowEphemeral: true });
     const oc = createClient({ baseUrl: w.url });
     const ch: any = await oc.auth.challenge(other.address);
     await oc.auth.login(ch.nonce, await other.signText(ch.message));

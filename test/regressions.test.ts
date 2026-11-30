@@ -161,7 +161,7 @@ test('sign-in rejects a signature from another wallet; API errors are well-forme
   const w = await world();
   try {
     const { signerFromKey } = await import('../src/trust/signing.ts');
-    const other = signerFromKey();
+    const other = signerFromKey(undefined, { allowEphemeral: true });
     const ch: any = await w.buyer.client.auth.challenge(w.buyer.signer.address);
     await assert.rejects(w.buyer.client.auth.login(ch.nonce, await other.signText(ch.message)), (e: any) => e.code === 'bad_signature');
     const r405 = await fetch(`${w.url}/v1/skus`, { method: 'DELETE' });

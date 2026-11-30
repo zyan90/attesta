@@ -50,7 +50,8 @@ export class AkashAdapter {
     this.m = m;
     this.client = client;
     this.cfg = cfg;
-    this.signer = signerFromKey(cfg.agentKey || undefined);
+    // a generated agent key only outside http mode (app.ts requires AKASH_AGENT_KEY for http)
+    this.signer = signerFromKey(cfg.agentKey || undefined, { allowEphemeral: cfg.mode !== 'http' });
   }
   log(s: string) {
     this.m.log(`[akash] ${s}`);

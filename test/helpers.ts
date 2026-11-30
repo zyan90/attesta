@@ -54,7 +54,7 @@ export async function world(cfg: Record<string, unknown> = {}): Promise<World> {
     return c;
   };
 
-  const buyerSigner = signerFromKey();
+  const buyerSigner = signerFromKey(undefined, { allowEphemeral: true });
   const w: World = {
     app,
     clock,
@@ -65,8 +65,8 @@ export async function world(cfg: Record<string, unknown> = {}): Promise<World> {
     providers: [],
     async addProvider(opts = {}) {
       const n = ++seq;
-      const wallet = signerFromKey();
-      const agent = signerFromKey();
+      const wallet = signerFromKey(undefined, { allowEphemeral: true });
+      const agent = signerFromKey(undefined, { allowEphemeral: true });
       const client = await login(wallet, 'provider');
       const nodeId = `node-${n}`;
       const uuids = [`GPU-${n}-0000`];

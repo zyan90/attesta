@@ -16,11 +16,22 @@ export const PANEL_DISCLOSURE =
 
 export class Panel {
   seats: Seat[];
-  constructor(keys: string[] = []) {
+  /**
+   * One key per seat; seat 0 is the disclosed Attesta seat. Generated (ephemeral) seat keys are
+   * allowed only when `allowEphemeral` is set (fake modes, tests): live receipts need panel
+   * identities that survive restarts.
+   */
+  constructor(keys: string[] = [], opts: { allowEphemeral?: boolean } = {}) {
+    if (!opts.allowEphemeral && keys.length !== LOCKED.panel.size) {
+      throw new Error(`VERIFIER_KEYS must hold exactly ${LOCKED.panel.size} private keys (got ${keys.length})`);
+    }
+    if (keys.length && keys.length !== LOCKED.panel.size) throw new Error(`VERIFIER_KEYS must hold exactly ${LOCKED.panel.size} private keys or be empty (got ${keys.length})`);
     this.seats = Array.from({ length: LOCKED.panel.size }, (_, i) => ({
-      signer: signerFromKey(keys[i]),
+      signer: signerFromKey(keys[i], opts),
       seat: i === 0 ? ('attesta' as const) : ('independent' as const),
     }));
+    const addrs = new Set(this.seats.map((s) => s.signer.address.toLowerCase()));
+    if (addrs.size !== this.seats.length) throw new Error('VERIFIER_KEYS must be three different keys (each seat needs its own wallet)');
   }
 
   /**
