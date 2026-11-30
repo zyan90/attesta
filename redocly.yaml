@@ -1,6 +1,0 @@
-extends:
-  - recommended
-rules:
-  info-license-url: off
-  operation-4xx-response: off # health, skus, listJobs and getPolicy have no meaningful 4xx
-  no-server-example.com: off

@@ -1,54 +1,51 @@
 # Attesta
 
-**USDG in, attested GPU-hours out, receipts anyone can check.**
+USDG in, attested GPU-hours out, receipts anyone can check.
 
-Attesta is an onchain-first marketplace for NVIDIA H100 and H200 GPU time on Robinhood Chain (chain id 4663), built for autonomous agents and human developers equally. Buyers pay in USDG. Escrow, streaming payment, provider bonds and disputes run through [Bull](https://www.bull.family) — Attesta never holds funds.
+An onchain-first marketplace for H100/H200 time on Robinhood Chain (4663). Buyers — agents or humans — pay in USDG through [Bull](https://www.bull.family) streams; Attesta never holds funds.
 
-> Status: **pre-MVP**. Build-order step 1 (repo skeleton, OpenAPI, decisions log) is in place. No services run yet.
+**Status: MVP.** Direct bonded providers, REST + MCP + TypeScript SDK, 2-of-3 verifier panel, 15-minute streamed intervals, pause/failover/refund, public receipts.
 
-## Read first
+## Run
 
-| File | What it is |
-| --- | --- |
-| [`BUILD_BRIEF.md`](BUILD_BRIEF.md) | The design spec (v1.1, 30 Nov 2026). Source of truth for product rules. |
-| [`OPEN_SOURCE_EDGE.md`](OPEN_SOURCE_EDGE.md) | Open-source dependencies to build on, with licenses. |
-| [`DECISIONS.md`](DECISIONS.md) | Locked decisions vs defaults still pending confirmation. |
-| [`CLAUDE.md`](CLAUDE.md) | Standing instructions for Claude Code. |
-| [`openapi/openapi.yaml`](openapi/openapi.yaml) | REST API contract (`/v1`). |
-| [`config/defaults.json`](config/defaults.json) | Product parameters (locked and pending). |
-| [`docs/`](docs) | Legal checklist, threat model, Bull pins, diagrams, original `.docx` sources. |
+Requires Node 24+ (runs TypeScript directly, uses built-in SQLite).
 
-## How it works
+```sh
+npm install
+npm test          # acceptance tests (simulated Bull + clock)
+npm run demo      # full rental walkthrough over the API
+npm start         # API on :8787, MCP at POST /mcp
+```
 
-A buyer gets a 60-second quote, previews the exact spend against their policy, and funds a Bull stream for the next interval only (default 15 minutes). The provider proves the GPU with hardware attestation and signed DCGM metering; a 2-of-3 verifier panel (one seat openly held by Attesta) checks each interval. A failed check pauses the stream within seconds, unvested USDG goes back to the buyer, and every job ends with a public receipt that links to Bull's own receipt.
+`BULL_MODE=fake` (default) simulates Bull in memory. `BULL_MODE=http` talks to live Bull on Robinhood Chain and needs `EXECUTOR_PRIVATE_KEY` (the arbiter wallet, funded with a little ETH for pause/resume gas) and `TREASURY_ADDRESS`. See `.env.example`.
 
-![System architecture](docs/diagrams/system-architecture.png)
+## How a rental works
+
+1. `POST /v1/quotes` → 60 s quote. `POST /v1/spend/preview` → policy check, exact cost, max exposure.
+2. `POST /v1/jobs` → unsigned Bull transactions: an Attesta fee stream (3% or 5%) and the first 15-minute provider stream. The buyer signs and sends them, then reports stream ids to `POST /v1/jobs/{id}/funded`; Attesta confirms each stream on chain via Bull.
+3. The provider agent attests the job (nonce-bound, measurement-checked); the 2-of-3 panel votes; streaming starts.
+4. Each interval ends with a signed meter; the panel votes; the next interval's stream is offered. Failed attestation, missed heartbeat or a bad meter → the executor pauses all streams within seconds and the job fails over or closes.
+5. Close: streams pause, the buyer cancels them and gets every unvested USDG (including unused fee) back. `GET /v1/receipts/{job_id}` is public.
+
+## Provider agent
+
+```sh
+ATTESTA_URL=... PROVIDER_API_KEY=atk_... AGENT_PRIVATE_KEY=0x... NODE_ID=node-1 \
+GPU_UUIDS=GPU-... MEASUREMENT=sha256:... SKU=H100 npm run provider-agent
+```
 
 ## Layout
 
 ```
-apps/        api, mcp, worker, indexer (Ponder), console
-packages/    domain, policy, receipts, attestation, settlement-bull, sdk-ts, sdk-py, eslint-config
-adapters/    runpod (consent-gated), akash (allowlist), direct
-daemons/     provider-agent, verifier
-openapi/     REST source of truth
-config/      product parameters
-contracts/   empty in MVP
-tests/       e2e, fixtures
-docs/        legal, threat model, Bull pins, diagrams
+src/domain      types, pricing, spend policy, job state machine
+src/settlement  Bull client + safe-send checks, fake Bull, executor (arbiter)
+src/trust       signatures, attestation, metering, 2-of-3 panel, sanctions/geo
+src/engine      marketplace orchestration
+src/api         REST /v1        src/mcp  MCP server        src/sdk  TS client
+daemons         provider agent
+test            acceptance + unit tests
 ```
 
-## Development
+## Not in this MVP
 
-Requires Node 22+ and pnpm 9+ (`corepack enable`).
-
-```sh
-pnpm install
-pnpm lint:openapi
-```
-
-Workspace packages are added as each build-order step lands (see `BUILD_BRIEF.md` §16).
-
-## License
-
-Proprietary — all rights reserved. See [`LICENSE`](LICENSE). This is a default pending confirmation (see `DECISIONS.md` D-04); do not relicense without a recorded decision.
+RunPod / Akash adapters, x402 routes, Python SDK, confidential-class evidence verification (TDX/SEV-SNP/NVIDIA CC verifier plugin), Ponder indexer (funding is confirmed by reading the stream through Bull), independent verifier operators, Postgres. License: proprietary (see `LICENSE`).

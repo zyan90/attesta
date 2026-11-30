@@ -1,23 +1,10 @@
 node_modules/
-dist/
-build/
-.turbo/
-coverage/
-*.log
+*.db
+*.db-shm
+*.db-wal
 .env
 .env.*
 !.env.example
-.DS_Store
-Thumbs.db
-__pycache__/
-*.pyc
-.venv/
-.pytest_cache/
-.ponder/
-generated/
-
-# Never commit key material
+*.log
 *.pem
 *.key
-keystore/
-secrets/

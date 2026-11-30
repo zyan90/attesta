@@ -1,27 +1,19 @@
 name: ci
-
 on:
   push:
     branches: [main]
   pull_request:
-
 permissions:
   contents: read
-
 jobs:
-  checks:
+  test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - name: Lint OpenAPI
-        run: pnpm lint:openapi
-      - name: Guard locked decisions
-        run: node scripts/check-guards.mjs
-      # Added in later build steps: unit tests, settlement simulations,
-      # license check (fail on GPL in core), Bull pin-drift check.
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test

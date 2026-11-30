@@ -1,0 +1,45 @@
+// USDG money math. All amounts are bigint atomic units (6 decimals) internally,
+// decimal strings in whole units at every boundary (API, Bull REST).
+export const USDG_DECIMALS = 6;
+const SCALE = 10n ** BigInt(USDG_DECIMALS);
+
+export type Raw = bigint;
+
+export function toRaw(whole: string | number): Raw {
+  const s = typeof whole === 'number' ? whole.toFixed(USDG_DECIMALS) : whole.trim();
+  if (!/^\d+(\.\d+)?$/.test(s)) throw new Error(`invalid USDG amount: ${whole}`);
+  const [int, frac = ''] = s.split('.');
+  if (frac.length > USDG_DECIMALS && /[1-9]/.test(frac.slice(USDG_DECIMALS))) {
+    throw new Error(`USDG amount has more than ${USDG_DECIMALS} decimals: ${whole}`);
+  }
+  return BigInt(int!) * SCALE + BigInt((frac + '000000').slice(0, USDG_DECIMALS));
+}
+
+export function fromRaw(raw: Raw): string {
+  const neg = raw < 0n;
+  const v = neg ? -raw : raw;
+  const int = v / SCALE;
+  const frac = (v % SCALE).toString().padStart(USDG_DECIMALS, '0').replace(/0+$/, '');
+  return (neg ? '-' : '') + int.toString() + (frac ? '.' + frac : '');
+}
+
+/** amount * bps / 10_000, rounded up so Attesta never under-discloses a fee. */
+export function bpsOf(raw: Raw, bps: number): Raw {
+  return (raw * BigInt(bps) + 9_999n) / 10_000n;
+}
+
+/** Bull protocol fee in USD: 0.5% of value, min $0.05, max $250 (paid by payer in ETH on top). */
+export function bullFeeUsd(valueRaw: Raw): Raw {
+  const fee = (valueRaw * 50n) / 10_000n;
+  const min = toRaw('0.05');
+  const max = toRaw('250');
+  return fee < min ? min : fee > max ? max : fee;
+}
+
+/** Price of `seconds` of compute at `perHourRaw`, rounded up to the atomic unit. */
+export function perSeconds(perHourRaw: Raw, seconds: number): Raw {
+  return (perHourRaw * BigInt(seconds) + 3_599n) / 3_600n;
+}
+
+export const sum = (...xs: Raw[]): Raw => xs.reduce((a, b) => a + b, 0n);
+export const min = (a: Raw, b: Raw): Raw => (a < b ? a : b);
