@@ -1,0 +1,23 @@
+node_modules/
+dist/
+build/
+.turbo/
+coverage/
+*.log
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ponder/
+generated/
+
+# Never commit key material
+*.pem
+*.key
+keystore/
+secrets/

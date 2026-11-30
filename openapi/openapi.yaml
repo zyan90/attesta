@@ -1,0 +1,1039 @@
+openapi: 3.1.0
+info:
+  title: Attesta API
+  version: 0.1.0
+  summary: Attested H100/H200 GPU time, paid in USDG on Robinhood Chain, settled through Bull.
+  description: |
+    Source of truth for the Attesta REST API (`BUILD_BRIEF.md` §5.10). Change this file before changing handlers.
+
+    Rules every implementation must keep:
+    - All money amounts are **decimal strings in whole USDG** (e.g. `"25.5"`); `amount_raw` fields are atomic units (6 decimals).
+    - Every POST that moves money or inventory requires an `Idempotency-Key` header.
+    - `POST /v1/jobs`, `/v1/jobs/reserve`, `/v1/jobs/{id}/extend` and `/v1/jobs/{id}/close` require a valid, unexpired `preview_id`; without one the response is 400.
+    - Attesta never broadcasts a buyer transaction. Launch returns **unsigned** Bull transactions for the buyer (or their session key) to sign.
+    - Attesta never custodies USDG. Bull contracts hold funds.
+    - Third-party shapes (Bull, x402, RunPod, Akash) are not redefined here; `bull_transactions` items are passed through as Bull returns them.
+  license:
+    name: Proprietary
+    identifier: LicenseRef-Proprietary
+servers:
+  - url: https://api.attesta.example/v1
+    description: Placeholder — production host not decided.
+security:
+  - siweSession: []
+  - apiKey: []
+tags:
+  - name: discovery
+    description: Public catalog, offers and quotes.
+  - name: spend
+    description: Mandatory spend preview.
+  - name: jobs
+    description: Reserve, launch, fund, close, extend and dispute jobs.
+  - name: policy
+    description: Spend policy and agent session keys.
+  - name: receipts
+    description: Public receipts, artifacts and wallet credits.
+  - name: providers
+    description: Provider listing, attestation, heartbeat and metering.
+paths:
+  /health:
+    get:
+      tags: [discovery]
+      operationId: getHealth
+      summary: Liveness
+      security: []
+      responses:
+        '200':
+          description: Service is up.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [ok] }
+  /skus:
+    get:
+      tags: [discovery]
+      operationId: listSkus
+      summary: H100 and H200 product definitions
+      security: []
+      responses:
+        '200':
+          description: SKU list.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [skus]
+                properties:
+                  skus:
+                    type: array
+                    items: { $ref: '#/components/schemas/Sku' }
+  /offers:
+    get:
+      tags: [discovery]
+      operationId: searchOffers
+      summary: Filterable inventory
+      security: []
+      parameters:
+        - { name: sku, in: query, schema: { $ref: '#/components/schemas/SkuId' } }
+        - { name: gpus, in: query, schema: { $ref: '#/components/schemas/GpuCount' } }
+        - { name: region, in: query, schema: { type: string } }
+        - { name: trust_class, in: query, schema: { $ref: '#/components/schemas/TrustClass' } }
+        - { name: max_usd_per_hour, in: query, schema: { $ref: '#/components/schemas/Usdg' } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        '200':
+          description: Matching offers, ranked (§5.8).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [offers]
+                properties:
+                  offers:
+                    type: array
+                    items: { $ref: '#/components/schemas/Offer' }
+        '429': { $ref: '#/components/responses/Error' }
+  /quotes:
+    post:
+      tags: [discovery]
+      operationId: createQuote
+      summary: Bind a 60-second quote
+      description: Returns line items, fees and policy requirements. Heavy quotes may be x402-priced (§5.12); unpaid calls then receive 402.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/QuoteRequest' }
+      responses:
+        '201':
+          description: Quote created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Quote' }
+        '400': { $ref: '#/components/responses/Error' }
+        '402':
+          description: Payment required (x402). Body and headers follow the installed coinbase/x402 version; not redefined here.
+        '409': { $ref: '#/components/responses/Error' }
+  /providers/{id}:
+    get:
+      tags: [providers]
+      operationId: getProvider
+      summary: Public provider profile, score and trust class
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/ProviderId'
+      responses:
+        '200':
+          description: Provider profile.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProviderPublic' }
+        '404': { $ref: '#/components/responses/Error' }
+  /receipts/{job_id}:
+    get:
+      tags: [receipts]
+      operationId: getReceipt
+      summary: Public receipt
+      description: No auth required. Job ids are 128-bit random and unguessable.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+      responses:
+        '200':
+          description: Receipt.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Receipt' }
+        '404': { $ref: '#/components/responses/Error' }
+  /receipts/{job_id}/artifacts/{name}:
+    get:
+      tags: [receipts]
+      operationId: getReceiptArtifact
+      summary: Attestation, meter or panel-vote artifact
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+        - name: name
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[A-Za-z0-9._-]{1,128}$' }
+      responses:
+        '200':
+          description: Raw artifact bytes or JSON, content-addressed by hash.
+          content:
+            application/json:
+              schema: {}
+            application/octet-stream:
+              schema: { type: string, contentEncoding: base64 }
+        '404': { $ref: '#/components/responses/Error' }
+  /credits/{wallet}:
+    get:
+      tags: [receipts]
+      operationId: getCredits
+      summary: Credit balance for a wallet
+      security: []
+      parameters:
+        - name: wallet
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/Address' }
+      responses:
+        '200':
+          description: Credits.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CreditBalance' }
+        '401': { $ref: '#/components/responses/Error' }
+  /spend/preview:
+    post:
+      tags: [spend]
+      operationId: previewSpend
+      summary: Mandatory preview before reserve, launch, extend or close
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PreviewRequest' }
+      responses:
+        '201':
+          description: Preview with totals, policy check and max exposure.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Preview' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403':
+          description: Policy, sanctions, geo or cap denial. `error.details.preview` carries the evaluated preview.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /jobs/reserve:
+    post:
+      tags: [jobs]
+      operationId: reserveJob
+      summary: Hold inventory (5 minutes or until funded)
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [preview_id, quote_id]
+              properties:
+                preview_id: { type: string }
+                quote_id: { type: string }
+      responses:
+        '201':
+          description: Reservation.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Reservation' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /jobs:
+    post:
+      tags: [jobs]
+      operationId: launchJob
+      summary: Launch — returns unsigned Bull transactions and a job id
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LaunchRequest' }
+      responses:
+        '201':
+          description: Job created in `reserved` / `bond_ready`; buyer must sign and send the returned transactions.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LaunchResponse' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+    get:
+      tags: [jobs]
+      operationId: listJobs
+      summary: List the caller's jobs
+      parameters:
+        - { name: state, in: query, schema: { $ref: '#/components/schemas/JobState' } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        '200':
+          description: Jobs.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jobs]
+                properties:
+                  jobs:
+                    type: array
+                    items: { $ref: '#/components/schemas/Job' }
+                  next_cursor: { type: [string, 'null'] }
+  /jobs/{id}:
+    get:
+      tags: [jobs]
+      operationId: getJob
+      summary: Status, current interval, meter and stream ids
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Job.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Job' }
+        '404': { $ref: '#/components/responses/Error' }
+  /jobs/{id}/funded:
+    post:
+      tags: [jobs]
+      operationId: confirmFunded
+      summary: Buyer reports tx hashes
+      description: Hint only. The job becomes `funded` when the indexer confirms the pinned `to` address and amount — never from a buyer-submitted hash alone.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tx_hashes]
+              properties:
+                tx_hashes:
+                  type: array
+                  minItems: 1
+                  items: { $ref: '#/components/schemas/TxHash' }
+      responses:
+        '202':
+          description: Accepted; awaiting indexer confirmation.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Job' }
+        '400': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /jobs/{id}/close:
+    post:
+      tags: [jobs]
+      operationId: closeJob
+      summary: Early close
+      description: Pause, cancel unvested, unused-fee refund, receipt. If Attesta may not cancel on the buyer's behalf (DECISIONS.md O-02), returns unsigned cancel transactions and the job stays `closing`.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [preview_id]
+              properties:
+                preview_id: { type: string }
+                reason: { type: string, maxLength: 500 }
+      responses:
+        '202':
+          description: Closing.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [job]
+                properties:
+                  job: { $ref: '#/components/schemas/Job' }
+                  bull_transactions:
+                    type: array
+                    items: { $ref: '#/components/schemas/BullTransaction' }
+        '400': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /jobs/{id}/extend:
+    post:
+      tags: [jobs]
+      operationId: extendJob
+      summary: Extend under the same caps (new preview required)
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [preview_id, extra_hours]
+              properties:
+                preview_id: { type: string }
+                extra_hours: { type: number, exclusiveMinimum: 0 }
+      responses:
+        '200':
+          description: Extended; next interval transactions returned unsigned.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LaunchResponse' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /jobs/{id}/dispute:
+    post:
+      tags: [jobs]
+      operationId: openDispute
+      summary: Open a dispute with evidence
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, maxLength: 2000 }
+                evidence:
+                  type: array
+                  items:
+                    type: object
+                    required: [name, sha256]
+                    properties:
+                      name: { type: string }
+                      sha256: { $ref: '#/components/schemas/Sha256' }
+                      url: { type: string, format: uri }
+      responses:
+        '201':
+          description: Dispute opened; panel quorum timeout 30 minutes.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Dispute' }
+        '400': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /jobs/{id}/meters:
+    post:
+      tags: [providers]
+      operationId: pushMeter
+      summary: Push a signed meter (provider or daemon)
+      security:
+        - providerToken: []
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SignedMeter' }
+      responses:
+        '202': { description: Accepted for verification. }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+  /policy:
+    get:
+      tags: [policy]
+      operationId: getPolicy
+      summary: Current spend policy
+      responses:
+        '200':
+          description: Policy.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Policy' }
+    put:
+      tags: [policy]
+      operationId: setPolicy
+      summary: Update caps
+      description: Tightening takes effect for future intervals. Loosening requires human re-auth (SIWE). Never raises caps mid-job above the remaining preview. `require_preview` cannot be disabled.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PolicyUpdate' }
+      responses:
+        '200':
+          description: Updated policy.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Policy' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /session-keys:
+    post:
+      tags: [policy]
+      operationId: createSessionKey
+      summary: Issue a scoped session key
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [public_key, expires_at]
+              properties:
+                public_key: { type: string }
+                expires_at: { type: string, format: date-time }
+                permissions:
+                  type: array
+                  items: { type: string, enum: [read, preview, reserve, launch, extend, close] }
+                policy: { $ref: '#/components/schemas/PolicyUpdate' }
+      responses:
+        '201':
+          description: Session key registered.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionKey' }
+        '400': { $ref: '#/components/responses/Error' }
+  /session-keys/{id}:
+    delete:
+      tags: [policy]
+      operationId: revokeSessionKey
+      summary: Revoke a session key
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '204': { description: Revoked. }
+        '404': { $ref: '#/components/responses/Error' }
+  /providers/register:
+    post:
+      tags: [providers]
+      operationId: registerProvider
+      summary: Begin listing
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProviderRegistration' }
+      responses:
+        '201':
+          description: Registered (not yet listed — needs bond, fresh attestation, sanctions and geo pass).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProviderPublic' }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /providers/me/attestation:
+    post:
+      tags: [providers]
+      operationId: uploadAttestation
+      summary: Upload or refresh an attestation quote
+      security:
+        - providerToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AttestationUpload' }
+      responses:
+        '202': { description: Queued for verification. }
+        '400': { $ref: '#/components/responses/Error' }
+  /providers/me/inventory:
+    post:
+      tags: [providers]
+      operationId: providerHeartbeat
+      summary: Heartbeat and SKU availability
+      security:
+        - providerToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [nodes]
+              properties:
+                nodes:
+                  type: array
+                  items:
+                    type: object
+                    required: [node_id, available_gpus]
+                    properties:
+                      node_id: { type: string }
+                      available_gpus: { type: integer, minimum: 0, maximum: 8 }
+                      price_net_usdg_per_gpu_hour: { $ref: '#/components/schemas/Usdg' }
+      responses:
+        '204': { description: Recorded. }
+        '400': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    siweSession:
+      type: http
+      scheme: bearer
+      description: Session token from Sign-In with Ethereum (EIP-4361), bound to a spend policy.
+    apiKey:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: API key bound to a wallet and a spend policy. Agents may instead sign with a session key.
+    providerToken:
+      type: http
+      scheme: bearer
+      description: Provider API token bound to the provider wallet. Not a private key.
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema: { type: string, minLength: 8, maxLength: 128 }
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+    JobId:
+      name: job_id
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/JobId' }
+    ProviderId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+  responses:
+    Error:
+      description: Error.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string, examples: [preview_required, preview_expired, policy_denied, job_cap_exceeded, below_min_job, sanctions_blocked, geo_blocked, quote_expired, inventory_unavailable] }
+            message: { type: string }
+            details: { type: object, additionalProperties: true }
+            preview_id: { type: string, description: Set on money-moving errors when relevant. }
+    Usdg:
+      type: string
+      pattern: '^\d+(\.\d{1,6})?$'
+      description: Whole-unit USDG decimal string, max 6 decimals.
+      examples: ['25', '0.05']
+    AmountRaw:
+      type: string
+      pattern: '^\d+$'
+      description: Atomic USDG units (6 decimals).
+    Eth:
+      type: string
+      pattern: '^\d+(\.\d{1,18})?$'
+    Address:
+      type: string
+      pattern: '^0x[0-9a-fA-F]{40}$'
+    TxHash:
+      type: string
+      pattern: '^0x[0-9a-fA-F]{64}$'
+    Sha256:
+      type: string
+      pattern: '^[0-9a-f]{64}$'
+    JobId:
+      type: string
+      description: 128-bit random, URL-safe.
+      pattern: '^[A-Za-z0-9_-]{22,32}$'
+    SkuId:
+      type: string
+      enum: [H100, H200]
+    GpuCount:
+      type: integer
+      minimum: 1
+      maximum: 8
+    TrustClass:
+      type: string
+      enum: [aggregated, bonded_attested, confidential]
+      description: |
+        aggregated — RunPod Secure or audited Akash; no confidentiality claim.
+        bonded_attested — direct host with Bull bond, hardware attestation and signed metering.
+        confidential — full CPU TEE (TDX or SEV-SNP) plus NVIDIA Confidential Computing.
+    Source:
+      type: string
+      enum: [runpod, akash, direct]
+    JobState:
+      type: string
+      description: See docs/diagrams/job-state-machine.png. Terminal states are settled, refunded, credit_issued, expired, blocked.
+      enum: [quoted, previewed, blocked, reserved, expired, bond_ready, funded, provisioning, attesting, running, degraded, streaming, slice_verified, paused, failover, disputed, closing, settled, refunded, credit_issued]
+    Sku:
+      type: object
+      required: [id, vram_gb, gpus_min, gpus_max]
+      properties:
+        id: { $ref: '#/components/schemas/SkuId' }
+        vram_gb: { type: integer, examples: [80, 141] }
+        form_factor: { type: string, enum: [sxm, pcie] }
+        gpus_min: { type: integer, const: 1 }
+        gpus_max: { type: integer, const: 8 }
+    Offer:
+      type: object
+      required: [id, sku, gpus, trust_class, source, region, price_net_usdg_per_gpu_hour, attesta_fee_bps, provider_id]
+      properties:
+        id: { type: string }
+        provider_id: { type: string }
+        sku: { $ref: '#/components/schemas/SkuId' }
+        gpus: { $ref: '#/components/schemas/GpuCount' }
+        trust_class: { $ref: '#/components/schemas/TrustClass' }
+        source: { $ref: '#/components/schemas/Source' }
+        region: { type: string }
+        price_net_usdg_per_gpu_hour: { $ref: '#/components/schemas/Usdg' }
+        attesta_fee_bps: { type: integer, enum: [300, 500] }
+        price_usdg_per_gpu_hour: { $ref: '#/components/schemas/Usdg', description: Net plus Attesta fee. }
+        last_attested_at: { type: [string, 'null'], format: date-time }
+        reputation:
+          type: object
+          properties:
+            verified_hours: { type: number }
+            slash_count: { type: integer }
+            failover_count: { type: integer }
+            dispute_rate: { type: number }
+    QuoteRequest:
+      type: object
+      required: [sku, gpus, trust_class]
+      properties:
+        sku: { $ref: '#/components/schemas/SkuId' }
+        gpus: { $ref: '#/components/schemas/GpuCount' }
+        hours: { type: number, exclusiveMinimum: 0, description: Omit with cap_usdg for open-ended until cap. }
+        cap_usdg: { $ref: '#/components/schemas/Usdg' }
+        trust_class: { $ref: '#/components/schemas/TrustClass' }
+        region: { type: string }
+        offer_id: { type: string }
+    LineItems:
+      type: object
+      required: [provider_net_usdg, attesta_fee_usdg, total_usdg, bull_fee_estimate_eth, gas_estimate_eth]
+      properties:
+        provider_net_usdg: { $ref: '#/components/schemas/Usdg' }
+        attesta_fee_usdg: { $ref: '#/components/schemas/Usdg' }
+        attesta_fee_bps: { type: integer, enum: [300, 500] }
+        total_usdg: { $ref: '#/components/schemas/Usdg', description: 'Provider net plus Attesta fee. Excludes Bull fee and gas, which are paid in ETH.' }
+        total_amount_raw: { $ref: '#/components/schemas/AmountRaw' }
+        bull_fee_estimate_eth: { $ref: '#/components/schemas/Eth', description: 'Bull protocol fee: 0.5% of value, min $0.05, max $250, paid in ETH on top.' }
+        gas_estimate_eth: { $ref: '#/components/schemas/Eth' }
+    Quote:
+      type: object
+      required: [quote_id, expires_at, offer, line_items, interval_minutes, max_exposure_usdg]
+      properties:
+        quote_id: { type: string }
+        expires_at: { type: string, format: date-time, description: 60 seconds after creation. }
+        offer: { $ref: '#/components/schemas/Offer' }
+        hours: { type: [number, 'null'] }
+        line_items: { $ref: '#/components/schemas/LineItems' }
+        interval_minutes: { type: integer, description: 'Settlement interval (default 15, pending confirmation).' }
+        max_exposure_usdg: { $ref: '#/components/schemas/Usdg', description: Price of one interval including Attesta fee. }
+        policy_requirements:
+          type: array
+          items: { type: string }
+    PreviewRequest:
+      type: object
+      required: [action]
+      properties:
+        action: { type: string, enum: [reserve, launch, extend, close] }
+        quote_id: { type: string }
+        job_id: { type: string }
+        extra_hours: { type: number, minimum: 0 }
+    Preview:
+      type: object
+      required: [preview_id, expires_at, action, policy_hash, allowed, totals, max_exposure_usdg, caps_remaining, summary]
+      properties:
+        preview_id: { type: string }
+        expires_at: { type: string, format: date-time, description: 'min(10 minutes, quote TTL).' }
+        action: { type: string, enum: [reserve, launch, extend, close] }
+        allowed: { type: boolean }
+        summary: { type: string, description: Human-readable spend summary. }
+        policy_hash: { $ref: '#/components/schemas/Sha256', description: 'Hash of policy + quote + preview; written into Bull agreement terms.' }
+        totals: { $ref: '#/components/schemas/LineItems' }
+        max_exposure_usdg: { $ref: '#/components/schemas/Usdg' }
+        refund_estimate_usdg: { $ref: '#/components/schemas/Usdg', description: For close. }
+        caps_remaining:
+          type: object
+          properties:
+            hourly_usdg: { $ref: '#/components/schemas/Usdg' }
+            session_usdg: { $ref: '#/components/schemas/Usdg' }
+            daily_usdg: { $ref: '#/components/schemas/Usdg' }
+            job_usdg: { $ref: '#/components/schemas/Usdg' }
+            mutations_this_hour: { type: integer }
+        warnings:
+          type: array
+          items: { type: string }
+    Reservation:
+      type: object
+      required: [reserve_id, quote_id, expires_at]
+      properties:
+        reserve_id: { type: string }
+        quote_id: { type: string }
+        expires_at: { type: string, format: date-time }
+    LaunchRequest:
+      type: object
+      required: [preview_id, payment]
+      properties:
+        preview_id: { type: string }
+        quote_id: { type: string }
+        reserve_id: { type: string }
+        payment: { type: string, enum: [wallet] }
+      oneOf:
+        - required: [quote_id]
+        - required: [reserve_id]
+    BullTransaction:
+      type: object
+      description: Passed through exactly as Bull returns it (includes function, selector, abi). Callers must run Bull's safe-send checklist before signing.
+      additionalProperties: true
+    LaunchResponse:
+      type: object
+      required: [job, bull_transactions]
+      properties:
+        job: { $ref: '#/components/schemas/Job' }
+        bull_transactions:
+          type: array
+          items: { $ref: '#/components/schemas/BullTransaction' }
+        instructions: { type: string }
+    Interval:
+      type: object
+      required: [index, start, end, state]
+      properties:
+        index: { type: integer, minimum: 0 }
+        start: { type: string, format: date-time }
+        end: { type: string, format: date-time }
+        state: { type: string, enum: [open, verified, paused, failed, cancelled] }
+        stream_id: { type: [string, 'null'] }
+        attestation_hash: { type: [string, 'null'] }
+        meter_hash: { type: [string, 'null'] }
+    Job:
+      type: object
+      required: [id, state, sku, gpus, trust_class, buyer, created_at]
+      properties:
+        id: { $ref: '#/components/schemas/JobId' }
+        state: { $ref: '#/components/schemas/JobState' }
+        sku: { $ref: '#/components/schemas/SkuId' }
+        gpus: { $ref: '#/components/schemas/GpuCount' }
+        trust_class: { $ref: '#/components/schemas/TrustClass' }
+        region: { type: string }
+        buyer: { $ref: '#/components/schemas/Address' }
+        provider_id: { type: [string, 'null'] }
+        policy_hash: { $ref: '#/components/schemas/Sha256' }
+        current_interval: { oneOf: [{ $ref: '#/components/schemas/Interval' }, { type: 'null' }] }
+        bull:
+          type: object
+          properties:
+            deal_ids: { type: array, items: { type: string } }
+            stream_ids: { type: array, items: { type: string } }
+            deposit_ids: { type: array, items: { type: string } }
+            bond_id: { type: [string, 'null'] }
+        settled_usdg: { $ref: '#/components/schemas/Usdg' }
+        refunded_usdg: { $ref: '#/components/schemas/Usdg' }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    PanelVote:
+      type: object
+      required: [voter, vote, signature, at]
+      properties:
+        voter: { $ref: '#/components/schemas/Address' }
+        attesta_seat: { type: boolean, description: True for the seat openly held by Attesta. }
+        vote: { type: string, enum: [attest_ok, attest_fail, meter_ok, meter_fail, slash_bond, pause_stream, resume_stream, credit_buyer] }
+        comment: { type: string }
+        signature: { type: string }
+        at: { type: string, format: date-time }
+    Receipt:
+      type: object
+      required: [job_id, receipt_hash, sku, trust_class, buyer, amounts, bull, panel, created_at]
+      properties:
+        job_id: { $ref: '#/components/schemas/JobId' }
+        receipt_hash: { $ref: '#/components/schemas/Sha256' }
+        sku: { $ref: '#/components/schemas/SkuId' }
+        region: { type: string }
+        trust_class: { $ref: '#/components/schemas/TrustClass' }
+        buyer: { $ref: '#/components/schemas/Address' }
+        provider: { $ref: '#/components/schemas/Address' }
+        amounts:
+          type: object
+          properties:
+            provider_net_usdg: { $ref: '#/components/schemas/Usdg' }
+            attesta_fee_usdg: { $ref: '#/components/schemas/Usdg' }
+            bull_fee_estimate_eth: { $ref: '#/components/schemas/Eth' }
+            bull_fee_actual_eth: { type: [string, 'null'] }
+            refunded_usdg: { $ref: '#/components/schemas/Usdg' }
+            credits_issued_usdg: { $ref: '#/components/schemas/Usdg' }
+        bull:
+          type: object
+          properties:
+            deal_ids: { type: array, items: { type: string } }
+            stream_ids: { type: array, items: { type: string } }
+            bond_id: { type: [string, 'null'] }
+            tx_hashes: { type: array, items: { $ref: '#/components/schemas/TxHash' } }
+            receipt_urls: { type: array, items: { type: string, format: uri }, description: 'https://www.bull.family/api/v1/receipts/{dealId}?chain=robinhood' }
+        attestations:
+          type: array
+          items:
+            type: object
+            properties:
+              quote_hash: { $ref: '#/components/schemas/Sha256' }
+              platform: { type: string, enum: [tdx, sev_snp, nvidia_cc, gpu, platform] }
+              result: { type: string, enum: [pass, fail] }
+        meters:
+          type: array
+          items: { $ref: '#/components/schemas/SignedMeter' }
+        panel:
+          type: object
+          properties:
+            threshold: { type: integer, const: 2 }
+            size: { type: integer, const: 3 }
+            disclosure: { type: string, const: 'One of three verifier seats is operated by Attesta. A separate Attesta executor wallet relays panel decisions to Bull and does not vote.' }
+            votes: { type: array, items: { $ref: '#/components/schemas/PanelVote' } }
+        policy_hash: { $ref: '#/components/schemas/Sha256' }
+        preview_id: { type: string }
+        failover_history:
+          type: array
+          items:
+            type: object
+            properties:
+              from_provider: { type: string }
+              to_provider: { type: string }
+              at: { type: string, format: date-time }
+              reason: { type: string }
+        created_at: { type: string, format: date-time }
+    Meter:
+      type: object
+      description: meter_v1 (§5.3.2).
+      required: [job_id, interval_start, interval_end, gpu_uuid, gpu_model, utilization_sm_avg, hbm_used_avg, power_avg_w, ecc_uncorrected, health, attestation_quote_hash, nonce]
+      properties:
+        job_id: { type: string }
+        interval_start: { type: string, format: date-time }
+        interval_end: { type: string, format: date-time }
+        gpu_uuid: { type: string }
+        gpu_model: { type: string }
+        utilization_sm_avg: { type: number, minimum: 0, maximum: 100 }
+        hbm_used_avg: { type: number, minimum: 0 }
+        power_avg_w: { type: number, minimum: 0 }
+        ecc_uncorrected: { type: integer, minimum: 0, description: '> 0 makes the interval non-billable.' }
+        health: { type: string, enum: [pass, warn, fail] }
+        attestation_quote_hash: { type: string }
+        nonce: { type: string }
+    SignedMeter:
+      type: object
+      required: [meter, signature, signer]
+      properties:
+        meter: { $ref: '#/components/schemas/Meter' }
+        signature: { type: string }
+        signer: { type: string, description: Provider agent's registered key. }
+    CreditBalance:
+      type: object
+      required: [wallet, balance_usdg, credits]
+      properties:
+        wallet: { $ref: '#/components/schemas/Address' }
+        balance_usdg: { $ref: '#/components/schemas/Usdg' }
+        credits:
+          type: array
+          items:
+            type: object
+            properties:
+              amount_usdg: { $ref: '#/components/schemas/Usdg' }
+              reason: { type: string }
+              job_id: { type: string }
+              consumed_by: { type: [string, 'null'] }
+    Policy:
+      type: object
+      required: [hourly_cap_usdg, session_cap_usdg, max_hours_per_job, max_usdg_per_job, allow_trust_classes, allow_skus, max_confirmed_mutations_per_hour, require_preview, policy_hash]
+      properties:
+        hourly_cap_usdg: { $ref: '#/components/schemas/Usdg' }
+        session_cap_usdg: { $ref: '#/components/schemas/Usdg' }
+        daily_cap_usdg: { $ref: '#/components/schemas/Usdg' }
+        max_hours_per_job: { type: number, exclusiveMinimum: 0 }
+        max_usdg_per_job: { $ref: '#/components/schemas/Usdg', description: 'Clamped to the $1,000 job cap while Bull is unaudited.' }
+        allow_trust_classes: { type: array, items: { $ref: '#/components/schemas/TrustClass' } }
+        allow_skus: { type: array, items: { $ref: '#/components/schemas/SkuId' } }
+        allow_regions: { type: array, items: { type: string } }
+        max_confirmed_mutations_per_hour: { type: integer, minimum: 1, default: 10 }
+        require_preview: { type: boolean, const: true }
+        policy_hash: { $ref: '#/components/schemas/Sha256' }
+    PolicyUpdate:
+      type: object
+      properties:
+        hourly_cap_usdg: { $ref: '#/components/schemas/Usdg' }
+        session_cap_usdg: { $ref: '#/components/schemas/Usdg' }
+        daily_cap_usdg: { $ref: '#/components/schemas/Usdg' }
+        max_hours_per_job: { type: number, exclusiveMinimum: 0 }
+        max_usdg_per_job: { $ref: '#/components/schemas/Usdg' }
+        allow_trust_classes: { type: array, items: { $ref: '#/components/schemas/TrustClass' } }
+        allow_skus: { type: array, items: { $ref: '#/components/schemas/SkuId' } }
+        allow_regions: { type: array, items: { type: string } }
+        max_confirmed_mutations_per_hour: { type: integer, minimum: 1 }
+    SessionKey:
+      type: object
+      required: [id, public_key, expires_at, permissions, policy_hash]
+      properties:
+        id: { type: string }
+        public_key: { type: string }
+        expires_at: { type: string, format: date-time }
+        permissions: { type: array, items: { type: string } }
+        policy_hash: { $ref: '#/components/schemas/Sha256' }
+        revoked: { type: boolean }
+    Dispute:
+      type: object
+      required: [id, job_id, state, opened_at]
+      properties:
+        id: { type: string }
+        job_id: { type: string }
+        state: { type: string, enum: [open, voting, resolved, expired] }
+        outcome: { type: [string, 'null'], enum: [provider, buyer, split, null] }
+        opened_at: { type: string, format: date-time }
+        quorum_deadline: { type: string, format: date-time }
+    ProviderRegistration:
+      type: object
+      required: [wallet, payout_wallet, source, trust_class, region, nodes]
+      properties:
+        wallet: { $ref: '#/components/schemas/Address' }
+        payout_wallet: { $ref: '#/components/schemas/Address' }
+        source: { $ref: '#/components/schemas/Source' }
+        trust_class: { $ref: '#/components/schemas/TrustClass' }
+        region: { type: string }
+        ip_ranges: { type: array, items: { type: string } }
+        contact: { type: string, description: Optional; never public. }
+        nodes:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [sku, gpu_uuids]
+            properties:
+              sku: { $ref: '#/components/schemas/SkuId' }
+              gpu_uuids: { type: array, minItems: 1, maxItems: 8, items: { type: string } }
+              form_factor: { type: string, enum: [sxm, pcie] }
+              cc_capable: { type: boolean }
+    ProviderPublic:
+      type: object
+      required: [id, source, trust_class, listed]
+      properties:
+        id: { type: string }
+        source: { $ref: '#/components/schemas/Source' }
+        trust_class: { $ref: '#/components/schemas/TrustClass' }
+        region: { type: string }
+        listed: { type: boolean }
+        skus: { type: array, items: { $ref: '#/components/schemas/SkuId' } }
+        bond_usdg: { $ref: '#/components/schemas/Usdg' }
+        last_attested_at: { type: [string, 'null'], format: date-time }
+        score:
+          type: object
+          properties:
+            verified_hours: { type: number }
+            slash_count: { type: integer }
+            failover_count: { type: integer }
+            mean_time_to_attest_s: { type: number }
+            dispute_rate: { type: number }
+    AttestationUpload:
+      type: object
+      required: [node_id, platform, quote]
+      properties:
+        node_id: { type: string }
+        platform: { type: string, enum: [tdx, sev_snp, nvidia_cc, gpu, platform] }
+        quote: { type: string, contentEncoding: base64 }
+        measurement: { type: string, description: Registered measurement (MRTD / firmware / GPU RIM) this quote should match. }

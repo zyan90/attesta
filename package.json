@@ -1,0 +1,21 @@
+{
+  "name": "attesta",
+  "private": true,
+  "license": "UNLICENSED",
+  "packageManager": "pnpm@9.15.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "turbo run build",
+    "test": "turbo run test",
+    "lint": "turbo run lint && pnpm lint:openapi",
+    "lint:openapi": "redocly lint openapi/openapi.yaml",
+    "typecheck": "turbo run typecheck"
+  },
+  "devDependencies": {
+    "@redocly/cli": "1.34.0",
+    "turbo": "2.3.3",
+    "typescript": "5.7.2"
+  }
+}
