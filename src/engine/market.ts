@@ -12,7 +12,7 @@ import { LOCKED, type Config } from '../config.ts';
 import { fromRaw, sum, toRaw, type Raw } from '../lib/money.ts';
 import type { Store } from '../lib/store.ts';
 import { AppError, bad, conflict, forbidden, hashOf, isAddress, newId, notFound, sameAddr, sha256, type Clock } from '../lib/util.ts';
-import { plan, takeBps } from '../domain/pricing.ts';
+import { MAX_HOURS, plan, planIntervals, takeBps } from '../domain/pricing.ts';
 import { defaultPolicy, effectiveJobCap, evaluate, isTightening, policyHash } from '../domain/policy.ts';
 import { isTerminal, transition } from '../domain/stateMachine.ts';
 import type {
@@ -153,7 +153,9 @@ export class Market {
     if (body.trust_class === 'aggregated') throw bad('bad_trust_class', 'direct providers list as bonded_attested or confidential');
     if (body.trust_class === 'confidential' && !this.d.cfg.confidentialEnabled) throw bad('confidential_disabled', 'the confidential class is not enabled yet');
     if (!LOCKED.trustClasses.includes(body.trust_class)) throw bad('bad_trust_class', 'unknown trust class');
-    if (!body.nodes?.length) throw bad('no_nodes', 'at least one node is required');
+    if (!Array.isArray(body.nodes) || !body.nodes.length || body.nodes.length > 64) throw bad('no_nodes', 'nodes must be a list of 1-64 nodes');
+    if (typeof body.region !== 'string' || !body.region || body.region.length > 64) throw bad('bad_region', 'region is required');
+    if (body.nodes.some((n) => !n || typeof n !== 'object')) throw bad('bad_node', 'each node must be an object');
     const existing = this.d.store.list<Provider>(C.providers, (p) => sameAddr(p.wallet, caller.key.wallet))[0];
     const ids = new Set<string>();
     const nodes: ProviderNode[] = body.nodes.map((n) => {
@@ -247,7 +249,12 @@ export class Market {
     if (!report || typeof signature !== 'string') throw bad('bad_attestation', 'report and signature are required');
     const node = p.nodes.find((n) => n.nodeId === report.node_id);
     if (!node) throw notFound('node');
-    const rec = await checkAttestation(p, node, p.trustClass, report, signature, null, this.nowS, 600);
+    let rec;
+    try {
+      rec = await checkAttestation(p, node, p.trustClass, report, signature, null, this.nowS, 600);
+    } catch (e) {
+      throw bad('bad_attestation', `malformed attestation report: ${(e as Error).message}`);
+    }
     const fp = this.updateProvider(p.id, (x) => {
       const n = x.nodes.find((y) => y.nodeId === node.nodeId);
       if (n) n.lastAttestation = rec;
@@ -390,8 +397,10 @@ export class Market {
 
   // ------------------------------------------------------------------ quotes and previews
   createQuote(req: { sku: Sku; gpus: number; trust_class: TrustClass; hours?: number; cap_usdg?: string; region?: string; offer_id?: string }): Quote {
+    if (!req || typeof req !== 'object') throw bad('bad_request', 'JSON body required');
     if (!LOCKED.skus.includes(req.sku)) throw bad('bad_sku', 'sku must be H100 or H200');
-    if (!(req.gpus >= 1 && req.gpus <= LOCKED.maxGpus)) throw bad('bad_gpus', 'gpus must be 1-8');
+    if (!(Number.isInteger(req.gpus) && req.gpus >= 1 && req.gpus <= LOCKED.maxGpus)) throw bad('bad_gpus', 'gpus must be a whole number 1-8');
+    if (req.hours != null && typeof req.hours !== 'number') throw bad('bad_duration', 'hours must be a number');
     if (!LOCKED.trustClasses.includes(req.trust_class)) throw bad('bad_trust_class', 'unknown trust class');
     if ((req.hours == null) === (req.cap_usdg == null)) throw bad('bad_duration', 'give exactly one of hours or cap_usdg');
     if (req.hours != null && !(req.hours > 0)) throw bad('bad_duration', 'hours must be positive');
@@ -464,7 +473,8 @@ export class Market {
   }
 
   private spendSoFar(caller: Caller) {
-    const mine = this.d.store.list<Job>(C.jobs, (j) => sameAddr(j.buyer, caller.key.wallet));
+    // launches that never got funded (expired/blocked) spent nothing and don't count against caps
+    const mine = this.d.store.list<Job>(C.jobs, (j) => sameAddr(j.buyer, caller.key.wallet) && j.state !== 'expired' && j.state !== 'blocked');
     const session = sum(...mine.filter((j) => j.apiKeyId === caller.key.id).map((j) => toRaw(j.authorizedUsdg)));
     const daily = sum(...mine.filter((j) => this.now - j.createdAt < 86_400_000).map((j) => toRaw(j.authorizedUsdg)));
     const mutations = this.d.store.list<{ id: string; wallet: string; at: number }>(C.mutations, (m) => sameAddr(m.wallet, caller.key.wallet) && this.now - m.at < 3_600_000).length;
@@ -502,8 +512,7 @@ export class Market {
       const j = this.ownJob(caller, req.job_id);
       if (req.action === 'extend') {
         const extra = req.extra_hours ?? 0;
-        if (!(extra > 0)) throw bad('bad_duration', 'extra_hours must be positive');
-        const pl = plan({ netPerGpuHour: fromRaw(toRaw(j.netPerHourUsdg) / BigInt(j.gpus)), gpus: j.gpus, feeBps: j.feeBps, intervalSeconds: j.intervalSeconds, hours: extra, capUsdg: null });
+        const pl = this.extensionPlan(j, extra);
         lineItems = pl.lineItems;
         maxExposure = pl.maxExposure;
         denials = evaluate({ policy, action: 'extend', sku: j.sku, trustClass: j.trustClass, hours: (j.plannedIntervals * j.intervalSeconds) / 3600 + extra, amount: toRaw(pl.lineItems.totalUsdg), grossPerHour: toRaw(j.netPerHourUsdg) + toRaw(j.feePerHourUsdg), jobAuthorizedSoFar: toRaw(j.authorizedUsdg), sessionSpent: spent.session, dailySpent: spent.daily, mutationsLastHour: spent.mutations, minJob: 0n, sanctioned, geoBlocked });
@@ -511,8 +520,8 @@ export class Market {
         summary = `Extend job by ${extra}h: up to ${pl.lineItems.totalUsdg} USDG more.`;
         context = { action: 'extend', job: j.id, extra, lineItems };
       } else {
+        // Closing only ever stops spending: never block it on rate limits, caps or screening.
         if (isTerminal(j.state)) denials.push('job_not_running: job already finished');
-        if (spent.mutations >= policy.maxMutationsPerHour) denials.push(`rate_limited: ${policy.maxMutationsPerHour} confirmed spend actions per hour`);
         summary = 'Close the job now: streams are paused immediately; you cancel them to recover all unvested USDG, including unused Attesta fee.';
         context = { action: 'close', job: j.id };
       }
@@ -578,8 +587,9 @@ export class Market {
   reserve(caller: Caller, previewId: string, quoteId: string) {
     const q = this.getQuote(quoteId);
     const pv = this.checkPreview(caller, previewId, 'reserve', { quoteId });
-    const p = this.d.store.get<Provider>(C.providers, q.providerId)!;
-    const n = p.nodes.find((x) => x.nodeId === q.nodeId)!;
+    const p = this.d.store.get<Provider>(C.providers, q.providerId);
+    const n = p?.nodes.find((x) => x.nodeId === q.nodeId);
+    if (!p || !n || !p.listed) throw conflict('inventory_unavailable', 'provider is no longer listed');
     if (n.busyJobId || (n.reservedUntil && n.reservedUntil > this.now && n.reservedFor !== quoteId)) throw conflict('inventory_unavailable', 'node is no longer available');
     n.reservedUntil = this.now + this.d.cfg.reserveTtlSeconds * 1000;
     n.reservedFor = quoteId;
@@ -681,6 +691,7 @@ export class Market {
       bullFeeUsd: res.feeUsd,
       quoteExpiresAt: res.quoteExpiresAt,
       deadline: Math.min(res.quoteExpiresAt * 1000, this.now + this.d.cfg.fundingGraceSeconds * 1000),
+      preparedAt: this.now,
       status: 'awaiting_funding',
     };
   }
@@ -697,9 +708,17 @@ export class Market {
       if (s.deadline < this.now) throw conflict('funding_deadline_passed', 'funding window closed');
       // a stream id can back exactly one Attesta stream, across all jobs
       if (this.d.store.get(C.usedStreams, body.stream_id)) throw conflict('stream_reused', 'stream id already used');
-      const onchain = await this.d.bull.getStream(body.stream_id);
+      let onchain: BullStream;
+      try {
+        onchain = await this.d.bull.getStream(body.stream_id);
+      } catch (e) {
+        if (e instanceof AppError && /-> 404|not found/i.test(e.message)) throw bad('stream_not_found', `Bull has no stream ${body.stream_id} on ${LOCKED.chain} yet`);
+        throw e;
+      }
       const problem = verifyFundedStream(onchain, { payer: job.buyer, payee: s.payee, arbiter: this.d.executor.address, amountUsdg: s.amountUsdg, durationSeconds: s.durationSeconds });
       if (problem) throw bad('stream_mismatch', `stream ${body.stream_id} does not match: ${problem}`);
+      // it must be the stream Attesta prepared, not an older one that happens to match
+      if (s.preparedAt && onchain.start < Math.floor(s.preparedAt / 1000) - 60) throw bad('stream_mismatch', 'stream started before Attesta prepared it');
       if (this.d.store.get(C.usedStreams, body.stream_id)) throw conflict('stream_reused', 'stream id already used');
       this.d.store.put(C.usedStreams, { id: body.stream_id, jobId: job.id, key: s.key });
       s.status = onchain.paused ? 'paused' : 'active';
@@ -855,8 +874,8 @@ export class Market {
       const pv = this.checkPreview(caller, previewId, 'extend', { jobId });
       if (pv.extraHours !== extraHours) throw bad('preview_mismatch', 'extra_hours differs from the preview');
       if (isTerminal(job.state) || job.state === 'closing') throw conflict('job_finished', `job is ${job.state}`);
-      const add = Math.ceil((extraHours * 3600) / job.intervalSeconds);
-      const pl = plan({ netPerGpuHour: fromRaw(toRaw(job.netPerHourUsdg) / BigInt(job.gpus)), gpus: job.gpus, feeBps: job.feeBps, intervalSeconds: job.intervalSeconds, hours: extraHours, capUsdg: null });
+      const pl = this.extensionPlan(job, extraHours);
+      const add = pl.plannedIntervals;
       const n = job.streams.filter((s) => s.kind === 'fee').length;
       const feeStream = await this.prepareStream(job, `fee:${n}`, this.d.cfg.treasuryAddress, pl.lineItems.attestaFeeUsdg, add * job.intervalSeconds);
       job.plannedIntervals += add;
@@ -870,6 +889,13 @@ export class Market {
       this.recordMutation(caller, 'extend');
       return this.jobView(job);
     });
+  }
+
+  /** Extension priced at the job's exact per-interval amount, identical in preview and execution. */
+  private extensionPlan(job: Job, extraHours: number) {
+    if (typeof extraHours !== 'number' || !Number.isFinite(extraHours) || extraHours <= 0 || extraHours > MAX_HOURS) throw bad('bad_duration', `extra_hours must be > 0 and at most ${MAX_HOURS}`);
+    const add = Math.max(1, Math.ceil(Math.round(extraHours * 3600) / job.intervalSeconds));
+    return planIntervals(toRaw(job.intervals[0]!.netUsdg), job.feeBps, job.intervalSeconds, add);
   }
 
   // ------------------------------------------------------------------ worker tick
@@ -889,6 +915,10 @@ export class Market {
       }
     }
     for (const c of this.d.store.list<{ id: string; expiresAt: number }>(C.challenges, (x) => x.expiresAt < this.now)) this.d.store.delete(C.challenges, c.id);
+    // housekeeping: expired quotes and rate-limit records older than a day (previews are kept: receipts cite them)
+    const day = 86_400_000;
+    for (const q of this.d.store.list<Quote>(C.quotes, (x) => x.expiresAt < this.now - day)) this.d.store.delete(C.quotes, q.id);
+    for (const m of this.d.store.list<{ id: string; at: number }>(C.mutations, (x) => x.at < this.now - day)) this.d.store.delete(C.mutations, m.id);
   }
 
   tickJob(id: string) {
@@ -960,7 +990,7 @@ export class Market {
 
   private async verifyInterval(job: Job, iv: Interval) {
     const p = this.d.store.get<Provider>(C.providers, iv.providerId)!;
-    const nonces = new Set(this.d.store.list<{ id: string }>(C.meterNonces).map((x) => x.id));
+    const nonces = { has: (n: string) => !!this.d.store.get(C.meterNonces, n) };
     const d = await this.d.panel.decide(`interval:${job.id}:${iv.index}`, 'meter_ok', 'meter_fail', async () => {
       if (!iv.meter) return { ok: false, reason: 'no meter received' };
       return checkMeter(job, iv, p, iv.meter.meter, iv.meter.signature, nonces);
@@ -1001,19 +1031,23 @@ export class Market {
 
   private async failover(job: Job, reason: string) {
     const old = this.updateProvider(job.providerId, (x) => x.score.failovers++);
+    const oldNode = job.nodeId;
     this.freeNode(job);
     const curNet = toRaw(job.netPerHourUsdg);
     const rank = { aggregated: 0, bonded_attested: 1, confidential: 2 } as const;
     const options = this.offers({ sku: job.sku, gpus: job.gpus, limit: 100 }).filter(
-      // aggregated supply (Akash) can fail over to a fresh deployment on another Akash provider
-      (o) => (o.provider_id !== old.id || old.source !== 'direct') && rank[o.trust_class] >= rank[job.trustClass] && toRaw(o.price_net_usdg_per_gpu_hour) * BigInt(job.gpus) <= curNet,
+      // never the slot that just failed; aggregated supply (Akash) may move to another slot of the same provider
+      (o) => o.id !== `${old.id}:${oldNode}` && (o.provider_id !== old.id || old.source !== 'direct') && rank[o.trust_class] >= rank[job.trustClass] && toRaw(o.price_net_usdg_per_gpu_hour) * BigInt(job.gpus) <= curNet,
     );
     const verified = job.intervals.filter((x) => x.state === 'verified').length;
     const remaining = job.plannedIntervals - verified;
-    // The interrupted interval's unvested part is refunded on cancel, so a replacement interval adds
-    // at most one interval of exposure. Never let that push the job past its policy/job cap.
+    // An interrupted interval may have partly vested; its unvested part comes back on cancel. Count the
+    // replacement as one more interval of spend, cumulatively, so repeated failovers can never push the
+    // job past its policy/job cap.
     const policy = this.getPolicy(job.buyer);
-    const fits = toRaw(job.authorizedUsdg) + toRaw(job.intervals[0]!.netUsdg) <= effectiveJobCap(policy);
+    const interrupted = job.intervals.at(-1)!;
+    const extra = interrupted.state === 'streaming' ? toRaw(interrupted.netUsdg) : 0n;
+    const fits = toRaw(job.authorizedUsdg) + extra <= effectiveJobCap(policy);
     const next = options[0];
     if (!next || remaining <= 0 || !fits) {
       if (job.state !== 'paused' && job.state !== 'degraded') transition(job, 'paused', 'attesta', reason, this.now);
@@ -1026,6 +1060,7 @@ export class Market {
       if (n) n.busyJobId = job.id;
     });
     job.failovers.push({ from: job.providerId, to: np.id, at: this.now, reason });
+    if (extra > 0n) job.authorizedUsdg = fromRaw(toRaw(job.authorizedUsdg) + extra);
     job.providerId = np.id;
     job.nodeId = next.node_id;
     job.attestationNonce = randomBytes(16).toString('hex');
@@ -1169,7 +1204,13 @@ export class Market {
     for (const s of job.streams.filter((x) => x.kind === 'fee')) await this.pauseStream(job, s, 'between intervals');
   }
   private async resumeFee(job: Job) {
-    // resume the oldest fee stream that still has something to vest
+    // exactly one fee stream may vest at a time: if one is already running with something left, keep it
+    for (const s of job.streams.filter((x) => x.kind === 'fee' && x.streamId && x.status === 'active')) {
+      const st = await this.d.bull.getStream(s.streamId!);
+      if (st.status !== 'cancelled' && toRaw(st.unvested) > 0n && !st.paused) return;
+      s.status = st.status === 'cancelled' ? 'cancelled' : toRaw(st.unvested) === 0n ? 'completed' : 'paused';
+    }
+    // otherwise resume the oldest fee stream that still has something to vest
     for (const s of job.streams.filter((x) => x.kind === 'fee' && x.streamId && x.status === 'paused')) {
       const st = await this.d.bull.getStream(s.streamId!);
       if (toRaw(st.unvested) > 0n) {

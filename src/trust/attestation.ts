@@ -53,6 +53,7 @@ export async function checkAttestation(
     verified,
     ...(reason ? { reason } : {}),
   });
+  if (!report || typeof report !== 'object' || typeof report.node_id !== 'string' || !Array.isArray(report.gpu_uuids) || typeof report.nonce !== 'string' || typeof report.issued_at !== 'number') return rec(false, 'malformed report');
   if (!(await verifySigned('attestation_v1', report, signature, provider.agentKey))) return rec(false, 'bad signature');
   if (report.node_id !== node.nodeId) return rec(false, 'wrong node');
   if (expectedNonce !== null && report.nonce !== expectedNonce) return rec(false, 'stale nonce');

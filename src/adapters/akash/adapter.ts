@@ -25,6 +25,8 @@ const SHAPES = [1, 2, 4, 8];
 
 export interface AkashJobState {
   nodeId: string;
+  /** The job's attestation nonce when this deployment was made; a failover issues a new one. */
+  nonce?: string;
   dseq?: string;
   phase: 'bidding' | 'starting' | 'attesting' | 'live' | 'closed' | 'failed';
   createdAt: number; // unix s
@@ -157,20 +159,22 @@ export class AkashAdapter {
       const job = this.m.getJobDoc(id);
       const onAkash = job.providerId === AKASH_PROVIDER_ID;
       const a = job.akash;
-      // the job left Akash, moved to another Akash node, or finished: close what we opened
-      if (a && a.phase !== 'closed' && a.dseq && (!onAkash || a.nodeId !== job.nodeId || !LIVE.has(job.state))) {
+      // a failover always issues a new attestation nonce, even onto the same Akash slot
+      const moved = (s: AkashJobState) => s.nodeId !== job.nodeId || (s.nonce !== undefined && s.nonce !== job.attestationNonce);
+      // the job left Akash, moved to another Akash slot, or finished: close what we opened
+      if (a && a.phase !== 'closed' && a.dseq && (!onAkash || moved(a) || !LIVE.has(job.state))) {
         await this.close(job, `job ${job.state}`);
       }
       if (!onAkash || !LIVE.has(job.state)) return this.m.d.store.put('jobs', job);
       const nowS = this.m.nowS;
 
-      if (job.state === 'provisioning' && (!job.akash || job.akash.nodeId !== job.nodeId || job.akash.phase === 'closed')) {
+      if (job.state === 'provisioning' && (!job.akash || moved(job.akash) || job.akash.phase === 'closed')) {
         const cap = await this.capUact(job);
         const sdl = buildSdl({ sku: job.sku, gpus: job.gpus, image: job.workload.image || this.cfg.defaultImage, ...(job.workload.command ? { command: job.workload.command } : {}), ports: job.workload.ports ?? [], auditors: this.cfg.auditors, maxUactPerBlock: cap, cpuPerGpu: this.cfg.cpuPerGpu, memGiPerGpu: this.cfg.memGiPerGpu, storageGi: this.cfg.storageGi });
         const { dseq } = await this.client.createDeployment(sdl);
         // after an Akash-to-Akash failover, don't go back to the provider that just failed
         const avoid = job.akash ? [...job.akash.triedProviders, ...(job.akash.provider ? [job.akash.provider] : [])] : [];
-        job.akash = { nodeId: job.nodeId, dseq, phase: 'bidding', createdAt: nowS, capUactPerBlock: cap, triedProviders: [...new Set(avoid)] };
+        job.akash = { nodeId: job.nodeId, nonce: job.attestationNonce, dseq, phase: 'bidding', createdAt: nowS, capUactPerBlock: cap, triedProviders: [...new Set(avoid)] };
         this.log(`job ${job.id}: deployment ${dseq} created (cap ${cap} uact/block)`);
         return this.m.d.store.put('jobs', job);
       }
@@ -264,7 +268,15 @@ export class AkashAdapter {
       try {
         await this.m.attestJob(this.caller, id, a.report, a.signature);
       } catch (e) {
+        // the call itself failed (not a panel verdict): go back and retry on the next pass
         this.log(`job ${id}: attestation call failed: ${(e as Error).message}`);
+        await this.m.locked(`job:${id}`, async () => {
+          const job = this.m.getJobDoc(id);
+          if (job.state === 'provisioning' && job.akash?.phase === 'attesting') {
+            job.akash.phase = 'starting';
+            this.m.d.store.put('jobs', job);
+          }
+        });
       }
     }
     if (meter) {

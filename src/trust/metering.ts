@@ -5,7 +5,8 @@ import { hashOf } from '../lib/util.ts';
 import type { Interval, Job, Meter, Provider } from '../domain/types.ts';
 import { verifySigned } from './signing.ts';
 
-export async function checkMeter(job: Job, interval: Interval, provider: Provider, meter: Meter, signature: string, seenNonces: Set<string>): Promise<{ ok: boolean; reason?: string }> {
+export async function checkMeter(job: Job, interval: Interval, provider: Provider, meter: Meter, signature: string, seenNonces: { has(nonce: string): boolean }): Promise<{ ok: boolean; reason?: string }> {
+  if (!meter || typeof meter !== 'object' || !Array.isArray(meter.gpu_uuids) || typeof meter.gpu_model !== 'string' || typeof meter.nonce !== 'string') return { ok: false, reason: 'malformed meter' };
   if (!(await verifySigned('meter_v1', meter, signature, provider.agentKey))) return { ok: false, reason: 'bad meter signature' };
   if (meter.job_id !== job.id || meter.interval_index !== interval.index) return { ok: false, reason: 'meter is for another job or interval' };
   if (interval.start === undefined || interval.end === undefined) return { ok: false, reason: 'interval not started' };

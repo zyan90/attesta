@@ -24,7 +24,13 @@ export const LOCKED = {
   },
 };
 
-const num = (v: string | undefined, d: number) => (v === undefined || v === '' ? d : Number(v));
+/** Numeric env var; a typo (e.g. INTERVAL_SECONDS=15m) fails startup instead of becoming NaN. */
+const num = (v: string | undefined, d: number) => {
+  if (v === undefined || v.trim() === '') return d;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0) throw new Error(`invalid numeric setting: "${v}"`);
+  return n;
+};
 const str = (v: string | undefined, d: string) => (v === undefined || v === '' ? d : v);
 const bool = (v: string | undefined, d: boolean) => (v === undefined || v === '' ? d : v === 'true' || v === '1');
 
@@ -83,15 +89,21 @@ export interface Config {
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const list = (v: string | undefined, d = '') => str(v, d).split(',').map((s) => s.trim()).filter(Boolean);
-  return {
+  // a typo like BULL_MODE=HTTP must not silently fall back to simulated payments
+  const mode = <T extends string>(name: string, v: string | undefined, allowed: T[], d: T): T => {
+    if (v === undefined || v === '') return d;
+    if (!(allowed as string[]).includes(v)) throw new Error(`config: ${name} must be one of ${allowed.join(', ')}, got "${v}"`);
+    return v as T;
+  };
+  const cfg: Config = {
     akash: {
-      mode: env.AKASH_MODE === 'http' ? 'http' : env.AKASH_MODE === 'fake' ? 'fake' : 'off',
+      mode: mode('AKASH_MODE', env.AKASH_MODE, ['off', 'fake', 'http'], 'off'),
       apiBase: str(env.AKASH_API_BASE, 'https://console-api.akash.network'),
       apiKey: str(env.AKASH_API_KEY, ''),
       payoutAddress: str(env.AKASH_PAYOUT_ADDRESS, '0x000000000000000000000000000000000000A4A5'),
       bondAgreementId: str(env.AKASH_BOND_AGREEMENT_ID, ''),
       agentKey: str(env.AKASH_AGENT_KEY, ''),
-      actUsd: env.AKASH_ACT_USD ? Number(env.AKASH_ACT_USD) : null,
+      actUsd: env.AKASH_ACT_USD ? num(env.AKASH_ACT_USD, 0) || null : null,
       priceBufferBps: num(env.AKASH_PRICE_BUFFER_BPS, 400), // must stay below 500 (5%); enforced at startup
       // Overclock Labs auditor, as used in the Akash SDL docs. Override with AKASH_AUDITORS.
       auditors: list(env.AKASH_AUDITORS, 'akash1365yvmc4s7awdyj3n2sav7xfx76adc6dnmlx63'),
@@ -109,7 +121,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     port: num(env.PORT, 8787),
     dbPath: str(env.DB_PATH, './attesta.db'),
     publicBaseUrl: str(env.PUBLIC_BASE_URL, 'http://localhost:8787'),
-    bullMode: env.BULL_MODE === 'http' ? 'http' : 'fake',
+    bullMode: mode('BULL_MODE', env.BULL_MODE, ['fake', 'http'], 'fake'),
     bullApiBase: str(env.BULL_API_BASE, 'https://www.bull.family'),
     bullPartnerRef: str(env.BULL_PARTNER_REF, ''),
     rpcUrl: str(env.ROBINHOOD_RPC_URL, 'https://rpc.mainnet.chain.robinhood.com'),
@@ -136,4 +148,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     sanctionsDenylist: str(env.SANCTIONS_DENYLIST, '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
     sanctionsFailClosed: true,
   };
+  return validate(cfg);
+}
+
+/** Refuse to start on settings that would misbehave silently. */
+function validate(cfg: Config): Config {
+  const fail = (m: string) => {
+    throw new Error(`config: ${m}`);
+  };
+  if (!Number.isInteger(cfg.intervalSeconds) || cfg.intervalSeconds < 30) fail('INTERVAL_SECONDS must be a whole number >= 30');
+  for (const [k, v] of Object.entries({ MIN_JOB_USDG: cfg.minJobUsdg, BOND_FLOOR_SINGLE_USDG: cfg.bondFloorUsdg.single, BOND_FLOOR_MULTI_USDG: cfg.bondFloorUsdg.multi, BOND_FLOOR_CONFIDENTIAL_USDG: cfg.bondFloorUsdg.confidential })) {
+    if (!/^\d+(\.\d{1,6})?$/.test(v)) fail(`${k} must be a USDG amount, got "${v}"`);
+  }
+  if (cfg.heartbeatTimeoutSeconds < 5) fail('HEARTBEAT_TIMEOUT_SECONDS must be >= 5');
+  if (!Number.isInteger(cfg.port) || cfg.port < 1 || cfg.port > 65535) fail('PORT must be 1-65535');
+  if (cfg.akash.minUptime7d > 1) fail('AKASH_MIN_UPTIME_7D is a ratio between 0 and 1');
+  return cfg;
 }

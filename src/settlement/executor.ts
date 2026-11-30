@@ -1,7 +1,7 @@
 // The executor wallet is the single onchain arbiter on every Attesta stream. It relays the
 // 2-of-3 panel: it pauses or resumes a stream only after quorum. It can never move funds
 // (Bull rule) and is never the payer, payee or treasury.
-import { createWalletClient, defineChain, http, type Hex } from 'viem';
+import { createPublicClient, createWalletClient, defineChain, http, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { LOCKED, type Config } from '../config.ts';
 import { sameAddr } from '../lib/util.ts';
@@ -35,6 +35,7 @@ export class ChainExecutor implements Executor {
   address: string;
   bull: BullClient;
   wallet: ReturnType<typeof createWalletClient>;
+  reader: ReturnType<typeof createPublicClient>;
   constructor(cfg: Config, bull: BullClient) {
     if (!cfg.executorPrivateKey) throw new Error('EXECUTOR_PRIVATE_KEY is required when BULL_MODE=http');
     const account = privateKeyToAccount(cfg.executorPrivateKey as Hex);
@@ -47,6 +48,7 @@ export class ChainExecutor implements Executor {
       rpcUrls: { default: { http: [cfg.rpcUrl] } },
     });
     this.wallet = createWalletClient({ account, chain, transport: http(cfg.rpcUrl) });
+    this.reader = createPublicClient({ chain, transport: http(cfg.rpcUrl) });
   }
   async send(id: string, pick: 'pauseTransaction' | 'resumeTransaction'): Promise<string> {
     const s = await this.bull.getStream(id);
@@ -55,7 +57,11 @@ export class ChainExecutor implements Executor {
     if (!tx) return 'noop';
     if (!sameAddr(tx.to, LOCKED.bull.stream)) throw new Error(`refusing ${pick}: target is not the pinned Streams contract`);
     if (BigInt(tx.value ?? 0) !== 0n) throw new Error(`refusing ${pick}: carries ETH`);
-    return this.wallet.sendTransaction({ account: this.wallet.account!, chain: this.wallet.chain, to: tx.to as Hex, data: tx.data as Hex, value: 0n });
+    const hash = await this.wallet.sendTransaction({ account: this.wallet.account!, chain: this.wallet.chain, to: tx.to as Hex, data: tx.data as Hex, value: 0n });
+    // a pause only counts once it is mined: a reverted or dropped tx means the stream is still vesting
+    const receipt = await this.reader.waitForTransactionReceipt({ hash, timeout: 60_000 });
+    if (receipt.status !== 'success') throw new Error(`${pick} ${hash} reverted on chain`);
+    return hash;
   }
   pause(id: string) {
     return this.send(id, 'pauseTransaction');

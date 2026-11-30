@@ -126,6 +126,7 @@ export interface StreamRef {
   bullFeeUsd: string;
   quoteExpiresAt: number;
   deadline: number; // must be funded by
+  preparedAt?: number; // when Attesta asked Bull for the transactions (a funded stream may not start earlier)
   status: StreamStatus;
   streamId?: string;
   txHashes?: string[];

@@ -1,16 +1,21 @@
 // USDG money math. All amounts are bigint atomic units (6 decimals) internally,
 // decimal strings in whole units at every boundary (API, Bull REST).
+import { bad } from './util.ts';
+
 export const USDG_DECIMALS = 6;
 const SCALE = 10n ** BigInt(USDG_DECIMALS);
 
 export type Raw = bigint;
 
+/** Parse a whole-unit amount. Bad input is a client error (400), never a crash. */
 export function toRaw(whole: string | number): Raw {
+  if (typeof whole === 'number' && !Number.isFinite(whole)) throw bad('bad_amount', `invalid USDG amount: ${whole}`);
+  if (typeof whole !== 'string' && typeof whole !== 'number') throw bad('bad_amount', 'amount must be a decimal string');
   const s = typeof whole === 'number' ? whole.toFixed(USDG_DECIMALS) : whole.trim();
-  if (!/^\d+(\.\d+)?$/.test(s)) throw new Error(`invalid USDG amount: ${whole}`);
+  if (!/^\d{1,15}(\.\d+)?$/.test(s)) throw bad('bad_amount', `invalid USDG amount: ${String(whole).slice(0, 40)}`);
   const [int, frac = ''] = s.split('.');
   if (frac.length > USDG_DECIMALS && /[1-9]/.test(frac.slice(USDG_DECIMALS))) {
-    throw new Error(`USDG amount has more than ${USDG_DECIMALS} decimals: ${whole}`);
+    throw bad('bad_amount', `USDG amount has more than ${USDG_DECIMALS} decimals: ${whole}`);
   }
   return BigInt(int!) * SCALE + BigInt((frac + '000000').slice(0, USDG_DECIMALS));
 }
