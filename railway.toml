@@ -1,0 +1,16 @@
+# Railway service config (keys and types per https://railway.com/railway.schema.json).
+# Variables (secrets included) are set in Railway, never here. Attach a volume at /app/data.
+# Note: Railway marks Config as Code deprecated in favour of Infrastructure as Code
+# (.railway/railway.ts); existing files keep working until 2027-01-01.
+
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+healthcheckPath = "/v1/health"
+healthcheckTimeout = 60
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 10
+# SIGTERM -> SIGKILL window; longer than the server's 10 s cap for finishing an in-flight worker pass
+drainingSeconds = 20

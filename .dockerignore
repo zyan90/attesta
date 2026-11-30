@@ -1,0 +1,21 @@
+# keep the image small and secret-free
+.git
+.github
+node_modules
+.env
+.env.*
+!.env.example
+*.db
+*.db-shm
+*.db-wal
+data
+*.log
+*.pem
+*.key
+test
+scripts/testnet
+sdk
+daemons
+README.md
+Dockerfile
+.dockerignore
