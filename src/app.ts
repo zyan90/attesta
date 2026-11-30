@@ -53,6 +53,8 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
   let akash: AkashAdapter | undefined;
   let fakeAkash: FakeAkash | undefined;
   if (cfg.akash.mode !== 'off') {
+    const buf = cfg.akash.priceBufferBps;
+    if (!Number.isInteger(buf) || buf < 0 || buf >= 500) throw new Error(`AKASH_PRICE_BUFFER_BPS must be 0-499 (below 5%), got ${buf}`);
     let client: AkashClient;
     if (cfg.akash.mode === 'http') {
       if (!cfg.akash.apiKey) throw new Error('AKASH_API_KEY is required when AKASH_MODE=http');

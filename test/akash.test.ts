@@ -36,7 +36,7 @@ test('inventory: only audited, online, reliable Akash providers become offers, p
     assert.equal(one.provider_id, AKASH_PROVIDER_ID);
     assert.equal(one.source, 'akash');
     assert.equal(one.attesta_fee_bps, 500);
-    assert.equal(one.price_net_usdg_per_gpu_hour, '3.476'); // 3.16 max * 1.10
+    assert.equal(one.price_net_usdg_per_gpu_hour, '3.2864'); // 3.16 max * 1.04
     // audited capacity: 8 + 24 GPUs (the unaudited 16 and offline 8 are excluded) -> 8-GPU shape exists
     assert.ok(o.offers.some((x: any) => x.gpus === 8));
     const h200: any = await w.buyer.client.offers.search({ sku: 'H200' });
@@ -44,6 +44,11 @@ test('inventory: only audited, online, reliable Akash providers become offers, p
   } finally {
     await w.close();
   }
+});
+
+test('a price buffer of 5% or more is refused at startup', async () => {
+  await assert.rejects(world({ akash: { mode: 'fake', priceBufferBps: 500 } }), /below 5%/);
+  await assert.rejects(world({ akash: { mode: 'fake', priceBufferBps: 1000 } }), /below 5%/);
 });
 
 test('SDL requests the right GPU, audited providers only, and a price cap', () => {
@@ -70,7 +75,7 @@ test('Akash rental: paused until the lease is verified, cheapest audited bid, me
     assert.equal(v.backend.phase, 'bidding');
     const dep = ak.openDeployments()[0]!;
     assert.match(dep.sdl, /signedBy/);
-    assert.equal(dep.maxUact, 5793, 'cap = 3.476 USD/h at 1 ACT=$1 and 600 blocks/h');
+    assert.equal(dep.maxUact, 5477, 'cap = 3.2864 USD/h at 1 ACT=$1 and 600 blocks/h');
     const vestedDuringSpinUp = (await w.bull.getStream(v.streams.find((s: any) => s.key === 'slice:0').stream_id)).vested;
     await run(w, 40); // bids arrive after 30 s
     v = await w.buyer.client.jobs.get(job.id);

@@ -36,7 +36,7 @@ export interface AkashConfig {
   bondAgreementId: string; // account-level Bull performance bond (required in http mode)
   agentKey: string; // signs Akash lease attestations and meters
   actUsd: number | null; // USD per ACT, used to convert bid prices (uact/block). Required in http mode.
-  priceBufferBps: number; // added on top of the Akash market max price
+  priceBufferBps: number; // added on top of the Akash market max price; product rule: below 5% (< 500 bps)
   auditors: string[];
   allowlist: string[];
   minUptime7d: number;
@@ -92,7 +92,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       bondAgreementId: str(env.AKASH_BOND_AGREEMENT_ID, ''),
       agentKey: str(env.AKASH_AGENT_KEY, ''),
       actUsd: env.AKASH_ACT_USD ? Number(env.AKASH_ACT_USD) : null,
-      priceBufferBps: num(env.AKASH_PRICE_BUFFER_BPS, 1000),
+      priceBufferBps: num(env.AKASH_PRICE_BUFFER_BPS, 400), // must stay below 500 (5%); enforced at startup
       // Overclock Labs auditor, as used in the Akash SDL docs. Override with AKASH_AUDITORS.
       auditors: list(env.AKASH_AUDITORS, 'akash1365yvmc4s7awdyj3n2sav7xfx76adc6dnmlx63'),
       allowlist: list(env.AKASH_PROVIDER_ALLOWLIST),
