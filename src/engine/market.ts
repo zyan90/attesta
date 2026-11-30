@@ -16,7 +16,7 @@ import { plan, takeBps } from '../domain/pricing.ts';
 import { defaultPolicy, effectiveJobCap, evaluate, isTightening, policyHash } from '../domain/policy.ts';
 import { isTerminal, transition } from '../domain/stateMachine.ts';
 import type {
-  ApiKey, Credit, Interval, Job, JobState, Meter, Policy, Preview, PreviewAction, Provider, ProviderNode, Quote, Sku, StreamRef, TrustClass,
+  ApiKey, Credit, Interval, Job, JobState, Meter, Policy, Preview, PreviewAction, Provider, ProviderNode, Quote, Sku, StreamRef, TrustClass, Workload,
 } from '../domain/types.ts';
 import { verifyFundedStream, type BullClient, type BullStream } from '../settlement/bull.ts';
 import type { Executor } from '../settlement/executor.ts';
@@ -218,7 +218,13 @@ export class Market {
   }
 
   async confirmBond(caller: Caller, agreementId: string) {
-    const p = this.myProvider(caller);
+    return this.attachBond(this.myProvider(caller).id, agreementId);
+  }
+
+  /** Verify a Bull performance bond against a provider and attach it (also used for Akash's account-level bond). */
+  async attachBond(providerId: string, agreementId: string) {
+    const p = this.d.store.get<Provider>(C.providers, providerId);
+    if (!p) throw notFound('provider');
     const a = await this.d.bull.getAgreement(agreementId);
     const problems: string[] = [];
     if (!sameAddr(a.payer, p.wallet)) problems.push('bond payer is not the provider wallet');
@@ -274,8 +280,14 @@ export class Market {
       if (!fp.bond) reasons.push('no bond');
       else if (toRaw(fp.bond.amountUsdg) < toRaw(this.bondFloor(fp))) reasons.push('bond below floor');
       if (sanctioned) reasons.push('sanctions');
-      const fresh = fp.nodes.some((n) => n.lastAttestation?.verified && this.now - n.lastAttestation.at <= this.d.cfg.attestationMaxAgeSeconds * 1000);
-      if (!fresh) reasons.push('no fresh attestation');
+      if (fp.source === 'direct') {
+        const fresh = fp.nodes.some((n) => n.lastAttestation?.verified && this.now - n.lastAttestation.at <= this.d.cfg.attestationMaxAgeSeconds * 1000);
+        if (!fresh) reasons.push('no fresh attestation');
+      } else {
+        // aggregated supply is attested per job (lease evidence); listing needs live inventory
+        if (!fp.lastHeartbeatAt || this.now - fp.lastHeartbeatAt > 5 * 60_000) reasons.push('inventory not refreshed');
+        if (!fp.nodes.length) reasons.push('no capacity');
+      }
       fp.listed = reasons.length === 0;
       if (reasons.length) fp.delistReason = reasons.join(', ');
       else delete fp.delistReason;
@@ -338,7 +350,7 @@ export class Market {
       if (p.lastHeartbeatAt === undefined || this.now - p.lastHeartbeatAt > this.d.cfg.heartbeatTimeoutSeconds * 1000) continue;
       for (const n of p.nodes) {
         if (!n.available || n.busyJobId || (n.reservedUntil && n.reservedUntil > this.now)) continue;
-        if (!n.lastAttestation?.verified || this.now - n.lastAttestation.at > this.d.cfg.attestationMaxAgeSeconds * 1000) continue;
+        if (p.source === 'direct' && (!n.lastAttestation?.verified || this.now - n.lastAttestation.at > this.d.cfg.attestationMaxAgeSeconds * 1000)) continue;
         if (q.sku && n.sku !== q.sku) continue;
         if (q.gpus && n.gpus !== q.gpus) continue;
         const v = this.offerView(p, n);
@@ -577,14 +589,19 @@ export class Market {
     return { reserve_id: quoteId, quote_id: quoteId, expires_at: new Date(n.reservedUntil).toISOString() };
   }
 
-  async launch(caller: Caller, req: { preview_id?: string; quote_id?: string; reserve_id?: string; workload?: { image?: string; command?: string } }) {
+  async launch(caller: Caller, req: { preview_id?: string; quote_id?: string; reserve_id?: string; workload?: Workload }) {
     const quoteId = req.quote_id ?? req.reserve_id;
     if (!quoteId) throw bad('quote_required', 'quote_id or reserve_id is required');
+    const w = req.workload ?? {};
+    if (w.image !== undefined && (typeof w.image !== 'string' || w.image.length > 200 || !/^[\w.\-/:@]+$/.test(w.image))) throw bad('bad_workload', 'workload.image must be a container image reference');
+    if (w.command !== undefined && (typeof w.command !== 'string' || w.command.length > 2000)) throw bad('bad_workload', 'workload.command must be a string up to 2000 chars');
+    if (w.ports !== undefined && (!Array.isArray(w.ports) || w.ports.length > 5 || !w.ports.every((p) => Number.isInteger(p) && p >= 1 && p <= 65535))) throw bad('bad_workload', 'workload.ports must be up to 5 port numbers');
+    req.workload = { ...(w.image ? { image: w.image } : {}), ...(w.command ? { command: w.command } : {}), ...(w.ports?.length ? { ports: w.ports } : {}) };
     const q = this.getQuote(quoteId);
     return this.locked(`node:${q.providerId}:${q.nodeId}`, () => this.launchLocked(caller, req, q));
   }
 
-  private async launchLocked(caller: Caller, req: { preview_id?: string; workload?: { image?: string; command?: string } }, q: Quote) {
+  private async launchLocked(caller: Caller, req: { preview_id?: string; workload?: Workload }, q: Quote) {
     const quoteId = q.id;
     const preview = this.checkPreview(caller, req.preview_id, 'launch', { quoteId });
     const p = this.d.store.get<Provider>(C.providers, q.providerId);
@@ -699,6 +716,22 @@ export class Market {
   }
 
   /** Read-modify-write a provider synchronously so concurrent heartbeats are never overwritten. */
+  /** For supply adapters: synchronous read-modify-write of a provider record. */
+  updateProviderDoc(id: string, fn: (p: Provider) => void): Provider {
+    return this.updateProvider(id, fn);
+  }
+
+  /** For supply adapters: provisioning failed before the workload ran. Credits vested funds, closes the job. */
+  async abortProvisioning(jobId: string, reason: string) {
+    await this.locked(`job:${jobId}`, async () => {
+      const job = this.getJobDoc(jobId);
+      if (job.state !== 'provisioning') return;
+      await this.pauseAll(job, reason);
+      await this.provisionFailed(job, reason);
+      this.d.store.put(C.jobs, job);
+    });
+  }
+
   private updateProvider(id: string, fn: (p: Provider) => void): Provider {
     const p = this.d.store.get<Provider>(C.providers, id);
     if (!p) throw notFound('provider');
@@ -722,15 +755,24 @@ export class Market {
       if (ready) {
         transition(job, 'funded', 'indexer', 'fee stream and first interval confirmed onchain', this.now);
         transition(job, 'provisioning', 'attesta', 'assigned to provider', this.now);
-        job.provisionDeadline = this.now + this.d.cfg.provisionTimeoutSeconds * 1000;
+        await this.enterProvisioning(job);
       }
     } else if (job.state === 'slice_verified' && s.kind === 'provider') {
       transition(job, 'streaming', 'indexer', `interval ${s.intervalIndex} funded`, this.now);
       await this.resumeFee(job);
     } else if (job.state === 'failover' && s.kind === 'provider') {
       transition(job, 'provisioning', 'indexer', `replacement interval ${s.intervalIndex} funded`, this.now);
-      job.provisionDeadline = this.now + this.d.cfg.provisionTimeoutSeconds * 1000;
+      await this.enterProvisioning(job);
     }
+  }
+
+  private async enterProvisioning(job: Job) {
+    const p = this.d.store.get<Provider>(C.providers, job.providerId);
+    const aggregated = p?.source === 'akash';
+    // Aggregated supply can take minutes to spin up (bids, image pull): hold every stream paused so
+    // the buyer pays nothing until the panel has verified the running lease.
+    if (aggregated) await this.pauseAll(job, 'waiting for the aggregated backend to start');
+    job.provisionDeadline = this.now + (aggregated ? this.d.cfg.akash.provisionTimeoutSeconds : this.d.cfg.provisionTimeoutSeconds) * 1000;
   }
 
   // ------------------------------------------------------------------ provider: job attestation and meters
@@ -874,15 +916,18 @@ export class Market {
         break;
       }
       case 'streaming': {
-        const p = this.d.store.get<Provider>(C.providers, job.providerId)!;
         const iv = job.intervals.at(-1)!;
-        const hbStale = !p.lastHeartbeatAt || now - p.lastHeartbeatAt > this.d.cfg.heartbeatTimeoutSeconds * 1000;
-        if (hbStale && iv.end !== undefined && this.nowS < iv.end) {
-          const d = await this.d.panel.decide(`live:${job.id}:${iv.index}:${this.nowS}`, 'resume_stream', 'pause_stream', async () => {
-            const fresh = this.d.store.get<Provider>(C.providers, job.providerId)!;
-            const stale = !fresh.lastHeartbeatAt || this.now - fresh.lastHeartbeatAt > this.d.cfg.heartbeatTimeoutSeconds * 1000;
-            return stale ? { ok: false, reason: 'missed heartbeat' } : { ok: true };
-          }, now);
+        // Direct hosts prove liveness by agent heartbeats; aggregated jobs by their lease (adapter sets lastLiveAt).
+        const lastSeen = () => {
+          const fresh = this.d.store.get<Provider>(C.providers, job.providerId)!;
+          return fresh.source === 'direct' ? fresh.lastHeartbeatAt : job.lastLiveAt;
+        };
+        const isStale = () => {
+          const t = lastSeen();
+          return !t || this.now - t > this.d.cfg.heartbeatTimeoutSeconds * 1000;
+        };
+        if (isStale() && iv.end !== undefined && this.nowS < iv.end) {
+          const d = await this.d.panel.decide(`live:${job.id}:${iv.index}:${this.nowS}`, 'resume_stream', 'pause_stream', async () => (isStale() ? { ok: false, reason: 'missed heartbeat / backend not live' } : { ok: true }), now);
           job.liveVotes.push(...d.votes);
           if (!d.passed) {
             await this.pauseAll(job, 'missed heartbeat');
@@ -960,7 +1005,8 @@ export class Market {
     const curNet = toRaw(job.netPerHourUsdg);
     const rank = { aggregated: 0, bonded_attested: 1, confidential: 2 } as const;
     const options = this.offers({ sku: job.sku, gpus: job.gpus, limit: 100 }).filter(
-      (o) => o.provider_id !== old.id && rank[o.trust_class] >= rank[job.trustClass] && toRaw(o.price_net_usdg_per_gpu_hour) * BigInt(job.gpus) <= curNet,
+      // aggregated supply (Akash) can fail over to a fresh deployment on another Akash provider
+      (o) => (o.provider_id !== old.id || old.source !== 'direct') && rank[o.trust_class] >= rank[job.trustClass] && toRaw(o.price_net_usdg_per_gpu_hour) * BigInt(job.gpus) <= curNet,
     );
     const verified = job.intervals.filter((x) => x.state === 'verified').length;
     const remaining = job.plannedIntervals - verified;
@@ -1103,6 +1149,18 @@ export class Market {
     await this.d.executor.resume(s.streamId);
     s.status = 'active';
     this.d.store.audit('executor', 'stream.resume', job.id, { stream: s.streamId });
+    // A paused stream's clock stopped, so its interval now ends later: recompute the window from
+    // what is still unvested, whatever Bull reports as `end`.
+    if (s.kind === 'provider' && s.intervalIndex !== undefined) {
+      const iv = job.intervals[s.intervalIndex];
+      const st = await this.d.bull.getStream(s.streamId);
+      const deposit = toRaw(st.deposit);
+      if (iv && deposit > 0n) {
+        const remaining = Number((BigInt(s.durationSeconds) * toRaw(st.unvested) + deposit - 1n) / deposit);
+        iv.end = this.nowS + remaining;
+        iv.start = iv.end - s.durationSeconds;
+      }
+    }
   }
   private async pauseAll(job: Job, why: string) {
     for (const s of job.streams) await this.pauseStream(job, s, why);
@@ -1226,6 +1284,8 @@ export class Market {
       policy_hash: job.policyHash,
       streams: job.streams.map((s) => ({ key: s.key, kind: s.kind, status: s.status, stream_id: s.streamId ?? null, amount_usdg: s.amountUsdg, payee: s.payee })),
       next_actions: actions,
+      access: job.access ?? null,
+      backend: job.akash ? { kind: 'akash', phase: job.akash.phase, dseq: job.akash.dseq ?? null, provider: job.akash.provider ?? null } : null,
       close_reason: job.closeReason ?? null,
       receipt_url: job.receiptHash ? `/v1/receipts/${job.id}` : null,
       history: job.history.map((h) => ({ ...h, at: new Date(h.at).toISOString() })),

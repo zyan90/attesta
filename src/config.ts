@@ -28,7 +28,30 @@ const num = (v: string | undefined, d: number) => (v === undefined || v === '' ?
 const str = (v: string | undefined, d: string) => (v === undefined || v === '' ? d : v);
 const bool = (v: string | undefined, d: boolean) => (v === undefined || v === '' ? d : v === 'true' || v === '1');
 
+export interface AkashConfig {
+  mode: 'off' | 'fake' | 'http';
+  apiBase: string;
+  apiKey: string;
+  payoutAddress: string; // Attesta's settlement wallet for Akash-resold compute
+  bondAgreementId: string; // account-level Bull performance bond (required in http mode)
+  agentKey: string; // signs Akash lease attestations and meters
+  actUsd: number | null; // USD per ACT, used to convert bid prices (uact/block). Required in http mode.
+  priceBufferBps: number; // added on top of the Akash market max price
+  auditors: string[];
+  allowlist: string[];
+  minUptime7d: number;
+  defaultImage: string;
+  provisionTimeoutSeconds: number;
+  bidWaitSeconds: number;
+  inventoryRefreshSeconds: number;
+  maxNodesPerShape: number;
+  cpuPerGpu: number;
+  memGiPerGpu: number;
+  storageGi: number;
+}
+
 export interface Config {
+  akash: AkashConfig;
   port: number;
   dbPath: string;
   publicBaseUrl: string;
@@ -59,7 +82,30 @@ export interface Config {
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  const list = (v: string | undefined, d = '') => str(v, d).split(',').map((s) => s.trim()).filter(Boolean);
   return {
+    akash: {
+      mode: env.AKASH_MODE === 'http' ? 'http' : env.AKASH_MODE === 'fake' ? 'fake' : 'off',
+      apiBase: str(env.AKASH_API_BASE, 'https://console-api.akash.network'),
+      apiKey: str(env.AKASH_API_KEY, ''),
+      payoutAddress: str(env.AKASH_PAYOUT_ADDRESS, '0x000000000000000000000000000000000000A4A5'),
+      bondAgreementId: str(env.AKASH_BOND_AGREEMENT_ID, ''),
+      agentKey: str(env.AKASH_AGENT_KEY, ''),
+      actUsd: env.AKASH_ACT_USD ? Number(env.AKASH_ACT_USD) : null,
+      priceBufferBps: num(env.AKASH_PRICE_BUFFER_BPS, 1000),
+      // Overclock Labs auditor, as used in the Akash SDL docs. Override with AKASH_AUDITORS.
+      auditors: list(env.AKASH_AUDITORS, 'akash1365yvmc4s7awdyj3n2sav7xfx76adc6dnmlx63'),
+      allowlist: list(env.AKASH_PROVIDER_ALLOWLIST),
+      minUptime7d: num(env.AKASH_MIN_UPTIME_7D, 0.9),
+      defaultImage: str(env.AKASH_DEFAULT_IMAGE, 'nvidia/cuda:12.4.1-base-ubuntu22.04'),
+      provisionTimeoutSeconds: num(env.AKASH_PROVISION_TIMEOUT_SECONDS, 900),
+      bidWaitSeconds: num(env.AKASH_BID_WAIT_SECONDS, 180),
+      inventoryRefreshSeconds: num(env.AKASH_INVENTORY_REFRESH_SECONDS, 60),
+      maxNodesPerShape: num(env.AKASH_MAX_NODES_PER_SHAPE, 4),
+      cpuPerGpu: num(env.AKASH_CPU_PER_GPU, 8),
+      memGiPerGpu: num(env.AKASH_MEM_GI_PER_GPU, 64),
+      storageGi: num(env.AKASH_STORAGE_GI, 200),
+    },
     port: num(env.PORT, 8787),
     dbPath: str(env.DB_PATH, './attesta.db'),
     publicBaseUrl: str(env.PUBLIC_BASE_URL, 'http://localhost:8787'),

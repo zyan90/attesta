@@ -28,6 +28,16 @@ npm start         # API on :8787, MCP at POST /mcp
 4. Each interval ends with a signed meter; the panel votes; the next interval's stream is offered. Failed attestation, missed heartbeat or a bad meter → the executor pauses all streams within seconds and the job fails over or closes.
 5. Close: streams pause, the buyer cancels them and gets every unvested USDG (including unused fee) back. `GET /v1/receipts/{job_id}` is public.
 
+## Akash supply
+
+`AKASH_MODE=http` lists audited Akash H100/H200 capacity as one Attesta-operated provider (`aggregated` class, 5% take). Per job Attesta creates the deployment through the Akash Console API (audited-only SDL with a price cap), takes the cheapest audited bid, and keeps the buyer's streams paused until every panel seat has re-read the lease and confirmed the GPUs Akash detected. Lease liveness is the heartbeat; a lost lease fails over to a new deployment on another audited provider; the deployment closes when the job ends. Attesta pays Akash from its Console credits — buyers only ever pay USDG.
+
+```sh
+npm run akash:check   # read-only: what Attesta would list from live Akash right now
+```
+
+Live mode needs `AKASH_API_KEY`, `AKASH_PAYOUT_ADDRESS`, `AKASH_BOND_AGREEMENT_ID` and `AKASH_ACT_USD` (see `.env.example`). `AKASH_MODE=fake` runs the whole flow against an in-memory Akash.
+
 ## Provider agent
 
 ```sh
@@ -42,6 +52,7 @@ src/domain      types, pricing, spend policy, job state machine
 src/settlement  Bull client + safe-send checks, fake Bull, executor (arbiter)
 src/trust       signatures, attestation, metering, 2-of-3 panel, sanctions/geo
 src/engine      marketplace orchestration
+src/adapters    supply adapters (akash: Console API client, SDL builder, fake, adapter)
 src/api         REST /v1        src/mcp  MCP server        src/sdk  TS client
 daemons         provider agent
 test            acceptance + unit tests
@@ -49,4 +60,4 @@ test            acceptance + unit tests
 
 ## Not in this MVP
 
-RunPod / Akash adapters, x402 routes, Python SDK, confidential-class evidence verification (TDX/SEV-SNP/NVIDIA CC verifier plugin), Ponder indexer (funding is confirmed by reading the stream through Bull), independent verifier operators, Postgres. License: proprietary (see `LICENSE`).
+RunPod adapter (needs written reseller consent), x402 routes, Python SDK, confidential-class evidence verification (TDX/SEV-SNP/NVIDIA CC verifier plugin), Ponder indexer (funding is confirmed by reading the stream through Bull), independent verifier operators, Postgres. License: proprietary (see `LICENSE`).

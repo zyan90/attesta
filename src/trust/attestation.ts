@@ -24,8 +24,15 @@ export interface EvidenceVerifier {
   verify(report: AttestationReport): Promise<{ ok: boolean; reason?: string }>;
 }
 
-const plugins: EvidenceVerifier[] = [];
-export const registerEvidenceVerifier = (v: EvidenceVerifier) => plugins.push(v);
+let plugins: EvidenceVerifier[] = [];
+/** Register a verifier; it replaces any earlier one for the same platforms. Returns an unregister function. */
+export function registerEvidenceVerifier(v: EvidenceVerifier): () => void {
+  plugins = plugins.filter((p) => !p.platforms.some((x) => v.platforms.includes(x)));
+  plugins.push(v);
+  return () => {
+    plugins = plugins.filter((p) => p !== v);
+  };
+}
 
 export async function checkAttestation(
   provider: Provider,

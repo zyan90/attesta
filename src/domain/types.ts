@@ -4,7 +4,7 @@ export type Source = 'direct' | 'runpod' | 'akash';
 
 export interface AttestationRecord {
   hash: string;
-  platform: 'gpu' | 'platform' | 'tdx' | 'sev_snp' | 'nvidia_cc';
+  platform: 'gpu' | 'platform' | 'tdx' | 'sev_snp' | 'nvidia_cc' | 'akash_lease';
   measurement: string;
   nonce: string;
   at: number;
@@ -214,8 +214,14 @@ export interface Job {
   policyHash: string;
   previewIds: string[];
   quoteId: string;
-  workload: { image?: string; command?: string };
+  workload: Workload;
   streams: StreamRef[];
+  /** Akash adapter state when the job runs on resold Akash capacity. */
+  akash?: import('../adapters/akash/adapter.ts').AkashJobState;
+  /** How the buyer reaches the workload (Akash: service URIs / forwarded ports). */
+  access?: { kind: 'akash'; provider: string; dseq: string; uris: string[]; forwarded_ports: Record<string, unknown> };
+  /** Last time the job's backend was confirmed live (aggregated supply; direct hosts use heartbeats). */
+  lastLiveAt?: number;
   intervals: Interval[];
   attestation?: AttestationRecord;
   attestationNonce: string;
@@ -229,6 +235,12 @@ export interface Job {
   receiptHash?: string;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface Workload {
+  image?: string;
+  command?: string;
+  ports?: number[];
 }
 
 export interface Credit {

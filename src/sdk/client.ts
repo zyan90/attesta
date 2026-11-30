@@ -52,7 +52,7 @@ export function createClient(opts: ClientOptions) {
     spend: { preview: (req: { action: 'reserve' | 'launch' | 'extend' | 'close'; quote_id?: string; job_id?: string; extra_hours?: number }) => call('POST', '/v1/spend/preview', req, true) },
     jobs: {
       reserve: (preview_id: string, quote_id: string) => call('POST', '/v1/jobs/reserve', { preview_id, quote_id }, true),
-      launch: (req: { preview_id: string; quote_id?: string; reserve_id?: string; workload?: { image?: string; command?: string } }) => call('POST', '/v1/jobs', req, true),
+      launch: (req: { preview_id: string; quote_id?: string; reserve_id?: string; workload?: { image?: string; command?: string; ports?: number[] } }) => call('POST', '/v1/jobs', req, true),
       funded: (id: string, stream_key: string, stream_id: string, tx_hashes?: string[]) => call('POST', `/v1/jobs/${id}/funded`, { stream_key, stream_id, tx_hashes }, true),
       get: (id: string) => call('GET', `/v1/jobs/${id}`),
       list: () => call('GET', '/v1/jobs'),
