@@ -43,7 +43,10 @@ async function loop() {
     if (a.node_id !== nodeId) continue;
     if (a.action === 'run' && !started.has(a.job_id)) {
       started.add(a.job_id);
-      if (env.RUN_HOOK) spawn(env.RUN_HOOK, { stdio: 'inherit', env: { ...env, JOB_ID: a.job_id, IMAGE: a.workload?.image ?? '', COMMAND: a.workload?.command ?? '' } });
+      if (env.RUN_HOOK) {
+        const child = spawn(env.RUN_HOOK, { stdio: 'inherit', env: { ...env, JOB_ID: a.job_id, IMAGE: a.workload?.image ?? '', COMMAND: a.workload?.command ?? '' } });
+        child.on('error', (e) => console.error(`RUN_HOOK failed for ${a.job_id}: ${e.message}`));
+      }
     }
     if (a.state === 'provisioning' && !a.attested) {
       const { report, signature } = await signedReport(signer, { node_id: nodeId, platform: 'gpu', gpu_uuids: uuids, measurement, nonce: a.attestation_nonce }, nowS());
@@ -66,5 +69,14 @@ async function loop() {
 }
 
 console.log(`provider agent ${signer.address} node ${nodeId} (${simulate ? 'simulated' : 'nvidia-smi'} telemetry)`);
+if (!simulate) {
+  const probe = await sampleGpus();
+  if (!probe?.length) {
+    console.error('nvidia-smi returned no GPUs. Install the NVIDIA driver, or set SIMULATE=1 for a dry run. Exiting.');
+    process.exit(1);
+  }
+  const missing = uuids.filter((u) => !probe.some((g) => g.uuid === u));
+  if (missing.length) console.error(`warning: GPU_UUIDS not found on this host: ${missing.join(', ')}`);
+}
 setInterval(() => loop().catch((e) => console.error('loop error:', e.message)), 10_000);
 void loop().catch((e) => console.error('loop error:', e.message));

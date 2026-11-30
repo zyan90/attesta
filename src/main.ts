@@ -3,7 +3,7 @@ import { buildApi } from './api/server.ts';
 
 const log = (m: string, x?: unknown) => console.log(`[${new Date().toISOString()}] ${m}`, x ?? '');
 const app = createApp({ log });
-const api = buildApi(app.market);
+const api = buildApi(app.market, app.fakeBull);
 const server = api.server();
 
 server.listen(app.cfg.port, () => {

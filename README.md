@@ -12,12 +12,13 @@ Requires Node 24+ (runs TypeScript directly, uses built-in SQLite).
 
 ```sh
 npm install
-npm test          # acceptance tests (simulated Bull + clock)
+npm test          # acceptance + regression tests (simulated Bull + clock)
 npm run demo      # full rental walkthrough over the API
+npm run e2e       # real processes, real time: API server + provider agent + buyer (~3 min)
 npm start         # API on :8787, MCP at POST /mcp
 ```
 
-`BULL_MODE=fake` (default) simulates Bull in memory. `BULL_MODE=http` talks to live Bull on Robinhood Chain and needs `EXECUTOR_PRIVATE_KEY` (the arbiter wallet, funded with a little ETH for pause/resume gas) and `TREASURY_ADDRESS`. See `.env.example`.
+`BULL_MODE=fake` (default) simulates Bull in memory and exposes `/dev/wallet/*` endpoints that stand in for a wallet sending Bull transactions (never present in `http` mode). `BULL_MODE=http` talks to live Bull on Robinhood Chain and needs `EXECUTOR_PRIVATE_KEY` (the arbiter wallet, funded with a little ETH for pause/resume gas) and `TREASURY_ADDRESS`. See `.env.example`.
 
 ## How a rental works
 

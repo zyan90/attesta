@@ -7,6 +7,7 @@ import type { Market, Caller } from '../engine/market.ts';
 import type { Preview } from '../domain/types.ts';
 import { requestCountry } from '../trust/screening.ts';
 import { handleMcp } from '../mcp/server.ts';
+import type { FakeBull } from '../settlement/fakeBull.ts';
 
 interface Ctx {
   req: IncomingMessage;
@@ -39,7 +40,7 @@ export function previewView(p: Preview) {
   };
 }
 
-export function buildApi(m: Market) {
+export function buildApi(m: Market, fakeBull?: FakeBull) {
   const routes: Route[] = [];
   const add = (method: string, path: string, h: Handler, opts: { idem?: boolean; status?: number } = {}) => {
     const keys: string[] = [];
@@ -84,6 +85,28 @@ export function buildApi(m: Market) {
   add('POST', '/v1/jobs/:id/attestation', ({ params, body, caller }) => m.attestJob(caller(), params.id!, body?.report, body?.signature));
   add('POST', '/v1/jobs/:id/meters', ({ params, body, caller }) => m.pushMeter(caller(), params.id!, body ?? {}), { status: 202 });
 
+  // ---------------------------------------------------------------- local dev only (BULL_MODE=fake)
+  // Stand-ins for a wallet sending Bull transactions, so the whole flow runs on one machine.
+  if (fakeBull) {
+    add('POST', '/dev/wallet/send-stream', ({ body }) => {
+      if (!Array.isArray(body?.steps)) throw bad('bad_steps', 'steps from a fund action are required');
+      const r = fakeBull.sendStreamSteps(body.steps);
+      return { stream_id: r.streamId, tx_hashes: r.txHashes };
+    });
+    add('POST', '/dev/wallet/cancel-stream', ({ body }) => {
+      try {
+        fakeBull.cancel(String(body?.stream_id), String(body?.from));
+      } catch (e) {
+        throw bad('cancel_refused', (e as Error).message);
+      }
+      return { ok: true };
+    });
+    add('POST', '/dev/wallet/send-bond', ({ body }) => {
+      if (!fakeBull.pendingBonds.has(String(body?.ref))) throw bad('unknown_bond', 'unknown bond ref');
+      return { agreement_id: fakeBull.sendBond(String(body.ref)) };
+    });
+  }
+
   async function handle(req: IncomingMessage, res: ServerResponse) {
     const url = new URL(req.url ?? '/', 'http://local');
     const send = (status: number, payload: unknown) => {
@@ -92,16 +115,24 @@ export function buildApi(m: Market) {
     };
     try {
       const raw = await readBody(req);
-      if (url.pathname === '/mcp') return await handleMcp(m, req, res, raw ? JSON.parse(raw) : undefined);
-      const route = routes.find((r) => r.method === req.method && r.re.test(url.pathname));
-      if (!route) return send(404, { error: { code: 'not_found', message: `${req.method} ${url.pathname}` } });
-      const match = url.pathname.match(route.re)!;
-      const params = Object.fromEntries(route.keys.map((k, i) => [k, decodeURIComponent(match[i + 1]!)]));
       let body: any;
       try {
         body = raw ? JSON.parse(raw) : undefined;
       } catch {
         throw bad('bad_json', 'request body is not valid JSON');
+      }
+      if (url.pathname === '/mcp') return await handleMcp(m, req, res, body);
+      const route = routes.find((r) => r.method === req.method && r.re.test(url.pathname));
+      if (!route) {
+        const other = routes.some((r) => r.re.test(url.pathname));
+        return send(other ? 405 : 404, { error: { code: other ? 'method_not_allowed' : 'not_found', message: `${req.method} ${url.pathname}` } });
+      }
+      const match = url.pathname.match(route.re)!;
+      let params: Record<string, string>;
+      try {
+        params = Object.fromEntries(route.keys.map((k, i) => [k, decodeURIComponent(match[i + 1]!)]));
+      } catch {
+        throw bad('bad_path', 'malformed path');
       }
       const caller = () => ({ key: m.authenticate(bearer(req)), country: requestCountry(req.headers) });
       let idemKey: string | null = null;

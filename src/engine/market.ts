@@ -26,7 +26,7 @@ import { PANEL_DISCLOSURE, type Panel } from '../trust/panel.ts';
 import { screenWallet, type SanctionsSource } from '../trust/screening.ts';
 import { verifyText } from '../trust/signing.ts';
 
-const C = { jobs: 'jobs', quotes: 'quotes', previews: 'previews', providers: 'providers', policies: 'policies', keys: 'api_keys', challenges: 'challenges', credits: 'credits', receipts: 'receipts', mutations: 'mutations', meterNonces: 'meter_nonces' };
+const C = { jobs: 'jobs', quotes: 'quotes', previews: 'previews', providers: 'providers', policies: 'policies', keys: 'api_keys', challenges: 'challenges', credits: 'credits', receipts: 'receipts', mutations: 'mutations', meterNonces: 'meter_nonces', usedStreams: 'used_streams' };
 const METER_GRACE_S = 90;
 
 export interface Deps {
@@ -101,11 +101,47 @@ export class Market {
     return this.d.store.get<Policy>(C.policies, wallet.toLowerCase()) ?? defaultPolicy(wallet);
   }
 
-  setPolicy(caller: Caller, next: Partial<Policy>, reauthSignature?: string): Policy {
+  /**
+   * Tightening is immediate. Loosening needs a fresh wallet signature: get a challenge from
+   * POST /v1/auth/challenge, sign its message, and pass { reauth: { nonce, signature } }.
+   */
+  async setPolicy(caller: Caller, input: Record<string, unknown>): Promise<Policy> {
     const cur = this.getPolicy(caller.key.wallet);
-    if (!isTightening(cur, next) && !reauthSignature) throw forbidden('reauth_required', 'loosening a policy needs a fresh wallet sign-in');
+    const next: Partial<Policy> = {};
+    const money = ['hourlyCapUsdg', 'sessionCapUsdg', 'dailyCapUsdg', 'maxUsdgPerJob'] as const;
+    for (const k of money) {
+      if (input[k] === undefined) continue;
+      if (typeof input[k] !== 'string') throw bad('bad_policy', `${k} must be a decimal string`);
+      toRaw(input[k] as string);
+      next[k] = input[k] as string;
+    }
+    if (input.maxHoursPerJob !== undefined) {
+      if (typeof input.maxHoursPerJob !== 'number' || !(input.maxHoursPerJob > 0)) throw bad('bad_policy', 'maxHoursPerJob must be positive');
+      next.maxHoursPerJob = input.maxHoursPerJob;
+    }
+    if (input.maxMutationsPerHour !== undefined) {
+      if (!Number.isInteger(input.maxMutationsPerHour) || (input.maxMutationsPerHour as number) < 1 || (input.maxMutationsPerHour as number) > this.d.cfg.maxMutationsPerHour) throw bad('bad_policy', `maxMutationsPerHour must be 1-${this.d.cfg.maxMutationsPerHour}`);
+      next.maxMutationsPerHour = input.maxMutationsPerHour as number;
+    }
+    if (input.allowTrustClasses !== undefined) {
+      const v = input.allowTrustClasses;
+      if (!Array.isArray(v) || !v.every((t) => (LOCKED.trustClasses as readonly string[]).includes(t))) throw bad('bad_policy', 'allowTrustClasses has an unknown class');
+      next.allowTrustClasses = v as TrustClass[];
+    }
+    if (input.allowSkus !== undefined) {
+      const v = input.allowSkus;
+      if (!Array.isArray(v) || !v.every((t) => (LOCKED.skus as readonly string[]).includes(t))) throw bad('bad_policy', 'allowSkus has an unknown SKU');
+      next.allowSkus = v as Sku[];
+    }
+    if (!isTightening(cur, next)) {
+      const re = input.reauth as { nonce?: string; signature?: string } | undefined;
+      if (!re?.nonce || !re.signature) throw forbidden('reauth_required', 'loosening a policy needs a fresh wallet signature (reauth: { nonce, signature })');
+      const ch = this.d.store.get<{ id: string; wallet: string; message: string; expiresAt: number }>(C.challenges, re.nonce);
+      if (!ch || ch.expiresAt < this.now || !sameAddr(ch.wallet, caller.key.wallet)) throw forbidden('reauth_required', 'reauth challenge missing or expired');
+      if (!(await verifyText(ch.message, re.signature, ch.wallet))) throw forbidden('bad_signature', 'reauth signature does not match wallet');
+      this.d.store.delete(C.challenges, re.nonce);
+    }
     const merged: Policy = { ...cur, ...next, id: cur.id, requirePreview: true };
-    for (const k of ['hourlyCapUsdg', 'sessionCapUsdg', 'dailyCapUsdg', 'maxUsdgPerJob'] as const) toRaw(merged[k]);
     return this.d.store.put(C.policies, merged);
   }
 
@@ -118,13 +154,27 @@ export class Market {
     if (body.trust_class === 'confidential' && !this.d.cfg.confidentialEnabled) throw bad('confidential_disabled', 'the confidential class is not enabled yet');
     if (!LOCKED.trustClasses.includes(body.trust_class)) throw bad('bad_trust_class', 'unknown trust class');
     if (!body.nodes?.length) throw bad('no_nodes', 'at least one node is required');
-    const nodes: ProviderNode[] = body.nodes.map((n) => {
-      if (!LOCKED.skus.includes(n.sku)) throw bad('bad_sku', 'only H100 and H200 are listed');
-      if (!(n.gpus >= 1 && n.gpus <= LOCKED.maxGpus) || n.gpu_uuids.length !== n.gpus) throw bad('bad_gpus', 'gpus must be 1-8 and match gpu_uuids');
-      toRaw(n.price_net_usdg_per_gpu_hour);
-      return { nodeId: n.node_id, sku: n.sku, gpus: n.gpus, gpuUuids: n.gpu_uuids, priceNetPerGpuHour: n.price_net_usdg_per_gpu_hour, available: true, measurement: n.measurement };
-    });
     const existing = this.d.store.list<Provider>(C.providers, (p) => sameAddr(p.wallet, caller.key.wallet))[0];
+    const ids = new Set<string>();
+    const nodes: ProviderNode[] = body.nodes.map((n) => {
+      if (typeof n.node_id !== 'string' || !n.node_id || ids.has(n.node_id)) throw bad('bad_node', 'node_id must be unique and non-empty');
+      ids.add(n.node_id);
+      if (!LOCKED.skus.includes(n.sku)) throw bad('bad_sku', 'only H100 and H200 are listed');
+      if (!(Number.isInteger(n.gpus) && n.gpus >= 1 && n.gpus <= LOCKED.maxGpus) || !Array.isArray(n.gpu_uuids) || n.gpu_uuids.length !== n.gpus) throw bad('bad_gpus', 'gpus must be 1-8 and match gpu_uuids');
+      if (typeof n.measurement !== 'string' || !n.measurement) throw bad('bad_measurement', 'measurement is required');
+      toRaw(n.price_net_usdg_per_gpu_hour);
+      const prev = existing?.nodes.find((x) => x.nodeId === n.node_id);
+      if (prev?.busyJobId && (prev.measurement !== n.measurement || prev.gpuUuids.join() !== n.gpu_uuids.join())) throw conflict('node_busy', `node ${n.node_id} is running a job; hardware cannot change now`);
+      const same = prev && prev.measurement === n.measurement && prev.gpuUuids.join() === n.gpu_uuids.join();
+      return {
+        nodeId: n.node_id, sku: n.sku, gpus: n.gpus, gpuUuids: n.gpu_uuids, priceNetPerGpuHour: n.price_net_usdg_per_gpu_hour, available: true, measurement: n.measurement,
+        // keep live state: a busy node stays busy, and an attestation stays valid only for unchanged hardware
+        ...(prev?.busyJobId ? { busyJobId: prev.busyJobId } : {}),
+        ...(same && prev?.lastAttestation ? { lastAttestation: prev.lastAttestation } : {}),
+      };
+    });
+    for (const old of existing?.nodes ?? []) if (old.busyJobId && !ids.has(old.nodeId)) throw conflict('node_busy', `node ${old.nodeId} is running a job and cannot be removed`);
+    if (existing && !sameAddr(existing.agentKey, body.agent_key) && existing.nodes.some((n) => n.busyJobId)) throw conflict('node_busy', 'agent key cannot change while a job is running');
     const p: Provider = {
       id: existing?.id ?? newId('prv'),
       wallet: caller.key.wallet,
@@ -138,10 +188,12 @@ export class Market {
       score: existing?.score ?? { verifiedIntervals: 0, failedIntervals: 0, failovers: 0, slashes: 0 },
       createdAt: existing?.createdAt ?? this.now,
       ...(existing?.bond ? { bond: existing.bond } : {}),
+      ...(existing?.lastHeartbeatAt ? { lastHeartbeatAt: existing.lastHeartbeatAt } : {}),
     };
     this.d.store.put(C.providers, p);
     const floor = this.bondFloor(p);
-    const bond = existing?.bond ? null : await this.d.bull.createBond({
+    const needBond = !existing?.bond || toRaw(existing.bond.amountUsdg) < toRaw(floor);
+    const bond = !needBond ? null : await this.d.bull.createBond({
       payer: p.wallet,
       payee: this.d.cfg.treasuryAddress,
       arbiter: this.d.executor.address,
@@ -150,7 +202,7 @@ export class Market {
       expiryHours: 24 * 90,
     });
     await this.refreshListing(p);
-    return { provider: this.publicProvider(p), bond_required_usdg: floor, bond_transactions: bond?.steps ?? [] };
+    return { provider: this.getProvider(p.id), bond_required_usdg: floor, bond_transactions: bond?.steps ?? [] };
   }
 
   bondFloor(p: Provider): string {
@@ -177,21 +229,25 @@ export class Market {
     if (a.expiresAt < this.nowS + 7 * 86400) problems.push('bond expires within 7 days');
     if (!a.conditions.some((c) => c.type === 'attest' && sameAddr(c.target, this.d.executor.address))) problems.push('bond arbiter is not the Attesta executor');
     if (problems.length) throw bad('bond_invalid', problems.join('; '));
-    p.bond = { agreementId, amountUsdg: a.amount, verifiedAt: this.now };
-    this.d.store.put(C.providers, p);
-    await this.refreshListing(p);
-    return this.publicProvider(p);
+    const used = this.d.store.list<Provider>(C.providers, (x) => x.id !== p.id && x.bond?.agreementId === agreementId);
+    if (used.length) throw conflict('bond_in_use', 'this bond already backs another provider');
+    const fp = this.updateProvider(p.id, (x) => (x.bond = { agreementId, amountUsdg: a.amount, verifiedAt: this.now }));
+    await this.refreshListing(fp);
+    return this.getProvider(p.id);
   }
 
   async attestNode(caller: Caller, report: AttestationReport, signature: string) {
     const p = this.myProvider(caller);
+    if (!report || typeof signature !== 'string') throw bad('bad_attestation', 'report and signature are required');
     const node = p.nodes.find((n) => n.nodeId === report.node_id);
     if (!node) throw notFound('node');
     const rec = await checkAttestation(p, node, p.trustClass, report, signature, null, this.nowS, 600);
-    node.lastAttestation = rec;
-    this.d.store.put(C.providers, p);
-    await this.refreshListing(p);
-    return { verified: rec.verified, reason: rec.reason ?? null, hash: rec.hash, listed: p.listed };
+    const fp = this.updateProvider(p.id, (x) => {
+      const n = x.nodes.find((y) => y.nodeId === node.nodeId);
+      if (n) n.lastAttestation = rec;
+    });
+    await this.refreshListing(fp);
+    return { verified: rec.verified, reason: rec.reason ?? null, hash: rec.hash, listed: this.d.store.get<Provider>(C.providers, p.id)!.listed };
   }
 
   heartbeat(caller: Caller, nodes?: { node_id: string; available?: boolean; price_net_usdg_per_gpu_hour?: string }[]) {
@@ -211,16 +267,19 @@ export class Market {
   }
 
   async refreshListing(p: Provider) {
-    const reasons: string[] = [];
-    if (!p.bond) reasons.push('no bond');
-    if (await screenWallet(this.d.sanctions, p.wallet)) reasons.push('sanctions');
-    if (await screenWallet(this.d.sanctions, p.payoutWallet)) reasons.push('sanctions (payout)');
-    const fresh = p.nodes.some((n) => n.lastAttestation?.verified && this.now - n.lastAttestation.at <= this.d.cfg.attestationMaxAgeSeconds * 1000);
-    if (!fresh) reasons.push('no fresh attestation');
-    p.listed = reasons.length === 0;
-    if (reasons.length) p.delistReason = reasons.join(', ');
-    else delete p.delistReason;
-    this.d.store.put(C.providers, p);
+    const sanctioned = (await screenWallet(this.d.sanctions, p.wallet)) || (await screenWallet(this.d.sanctions, p.payoutWallet));
+    // re-read after the await: a heartbeat may have landed meanwhile
+    this.updateProvider(p.id, (fp) => {
+      const reasons: string[] = [];
+      if (!fp.bond) reasons.push('no bond');
+      else if (toRaw(fp.bond.amountUsdg) < toRaw(this.bondFloor(fp))) reasons.push('bond below floor');
+      if (sanctioned) reasons.push('sanctions');
+      const fresh = fp.nodes.some((n) => n.lastAttestation?.verified && this.now - n.lastAttestation.at <= this.d.cfg.attestationMaxAgeSeconds * 1000);
+      if (!fresh) reasons.push('no fresh attestation');
+      fp.listed = reasons.length === 0;
+      if (reasons.length) fp.delistReason = reasons.join(', ');
+      else delete fp.delistReason;
+    });
   }
 
   /** Work the provider agent must do now. */
@@ -467,7 +526,8 @@ export class Market {
     return p;
   }
 
-  private consumePreview(caller: Caller, previewId: string | undefined, action: PreviewAction, match: { quoteId?: string; jobId?: string }): Preview {
+  /** Validate a preview without spending it. Call markPreviewUsed only after the action succeeds. */
+  private checkPreview(caller: Caller, previewId: string | undefined, action: PreviewAction, match: { quoteId?: string; jobId?: string }): Preview {
     if (!previewId) throw bad('preview_required', 'a preview_id from POST /v1/spend/preview is required');
     const p = this.d.store.get<Preview>(C.previews, previewId);
     if (!p || !sameAddr(p.wallet, caller.key.wallet)) throw bad('preview_required', 'unknown preview_id');
@@ -477,21 +537,42 @@ export class Market {
     if (match.quoteId && p.quoteId !== match.quoteId) throw bad('preview_mismatch', 'preview is for another quote');
     if (match.jobId && p.jobId !== match.jobId) throw bad('preview_mismatch', 'preview is for another job');
     if (!p.allowed) throw forbidden('policy_denied', p.denials.join('; '), { preview_id: p.id, denials: p.denials });
+    return p;
+  }
+  private markPreviewUsed(p: Preview) {
     p.usedAt = this.now;
     this.d.store.put(C.previews, p);
-    return p;
+  }
+
+  // Per-key async mutex. The worker tick and API calls interleave across awaits (Bull, chain);
+  // every job mutation runs under its job's lock so updates are never lost.
+  private locks = new Map<string, Promise<void>>();
+  async locked<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.locks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const mine = new Promise<void>((r) => (release = r));
+    const tail = prev.then(() => mine);
+    this.locks.set(key, tail);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.locks.get(key) === tail) this.locks.delete(key);
+    }
   }
 
   // ------------------------------------------------------------------ reserve / launch
   reserve(caller: Caller, previewId: string, quoteId: string) {
     const q = this.getQuote(quoteId);
-    this.consumePreview(caller, previewId, 'reserve', { quoteId });
+    const pv = this.checkPreview(caller, previewId, 'reserve', { quoteId });
     const p = this.d.store.get<Provider>(C.providers, q.providerId)!;
     const n = p.nodes.find((x) => x.nodeId === q.nodeId)!;
     if (n.busyJobId || (n.reservedUntil && n.reservedUntil > this.now && n.reservedFor !== quoteId)) throw conflict('inventory_unavailable', 'node is no longer available');
     n.reservedUntil = this.now + this.d.cfg.reserveTtlSeconds * 1000;
     n.reservedFor = quoteId;
     this.d.store.put(C.providers, p);
+    this.markPreviewUsed(pv);
     this.recordMutation(caller, 'reserve');
     return { reserve_id: quoteId, quote_id: quoteId, expires_at: new Date(n.reservedUntil).toISOString() };
   }
@@ -500,11 +581,17 @@ export class Market {
     const quoteId = req.quote_id ?? req.reserve_id;
     if (!quoteId) throw bad('quote_required', 'quote_id or reserve_id is required');
     const q = this.getQuote(quoteId);
-    const preview = this.consumePreview(caller, req.preview_id, 'launch', { quoteId });
+    return this.locked(`node:${q.providerId}:${q.nodeId}`, () => this.launchLocked(caller, req, q));
+  }
+
+  private async launchLocked(caller: Caller, req: { preview_id?: string; workload?: { image?: string; command?: string } }, q: Quote) {
+    const quoteId = q.id;
+    const preview = this.checkPreview(caller, req.preview_id, 'launch', { quoteId });
     const p = this.d.store.get<Provider>(C.providers, q.providerId);
     const n = p?.nodes.find((x) => x.nodeId === q.nodeId);
     if (!p || !n || !p.listed) throw conflict('inventory_unavailable', 'provider is no longer listed');
     if (n.busyJobId || (n.reservedUntil && n.reservedUntil > this.now && n.reservedFor !== quoteId)) throw conflict('inventory_unavailable', 'node is no longer available');
+    if (!p.bond) throw conflict('inventory_unavailable', 'provider bond missing');
 
     const job: Job = {
       id: newId('job'),
@@ -538,22 +625,27 @@ export class Market {
       createdAt: this.now,
       updatedAt: this.now,
     };
-    if (!p.bond) {
-      transition(job, 'blocked', 'attesta', 'provider has no valid bond', this.now);
-      this.d.store.put(C.jobs, job);
-      throw conflict('inventory_unavailable', 'provider bond missing');
-    }
     transition(job, 'bond_ready', 'attesta', `provider bond ${p.bond.agreementId} verified`, this.now);
-    const feeTotal = toRaw(q.lineItems.attestaFeeUsdg);
-    job.streams.push(await this.prepareStream(job, 'fee', this.d.cfg.treasuryAddress, fromRaw(feeTotal), q.plannedIntervals * q.intervalSeconds));
-    const netPerInterval = toRaw(q.lineItems.providerNetUsdg) / BigInt(q.plannedIntervals);
-    job.intervals.push({ index: 0, providerId: p.id, netUsdg: fromRaw(netPerInterval), state: 'awaiting_funding', votes: [] });
-    job.streams.push(await this.prepareStream(job, 'slice:0', p.payoutWallet, fromRaw(netPerInterval), q.intervalSeconds, 0));
+    // Hold the node before any await so a concurrent launch cannot take it; roll back on failure.
     n.busyJobId = job.id;
     delete n.reservedUntil;
     delete n.reservedFor;
     this.d.store.put(C.providers, p);
+    try {
+      const feeTotal = toRaw(q.lineItems.attestaFeeUsdg);
+      job.streams.push(await this.prepareStream(job, 'fee', this.d.cfg.treasuryAddress, fromRaw(feeTotal), q.plannedIntervals * q.intervalSeconds));
+      const netPerInterval = toRaw(q.lineItems.providerNetUsdg) / BigInt(q.plannedIntervals);
+      job.intervals.push({ index: 0, providerId: p.id, netUsdg: fromRaw(netPerInterval), state: 'awaiting_funding', votes: [] });
+      job.streams.push(await this.prepareStream(job, 'slice:0', p.payoutWallet, fromRaw(netPerInterval), q.intervalSeconds, 0));
+    } catch (e) {
+      const fresh = this.d.store.get<Provider>(C.providers, p.id)!;
+      const fn = fresh.nodes.find((x) => x.nodeId === n.nodeId);
+      if (fn?.busyJobId === job.id) delete fn.busyJobId;
+      this.d.store.put(C.providers, fresh);
+      throw e;
+    }
     this.d.store.put(C.jobs, job);
+    this.markPreviewUsed(preview);
     this.recordMutation(caller, 'launch');
     this.d.store.audit(caller.key.wallet, 'job.launch', job.id, { policyHash: job.policyHash, quote: q.id });
     return this.jobView(job);
@@ -578,25 +670,40 @@ export class Market {
 
   // ------------------------------------------------------------------ funding (buyer reports, Bull confirms)
   async confirmFunded(caller: Caller, jobId: string, body: { stream_key: string; stream_id: string; tx_hashes?: string[] }) {
-    const job = this.ownJob(caller, jobId);
-    const s = job.streams.find((x) => x.key === body.stream_key);
-    if (!s) throw bad('unknown_stream', `no stream ${body.stream_key} on this job`);
-    if (s.status !== 'awaiting_funding') throw conflict('already_funded', 'stream already confirmed');
-    if (s.deadline < this.now) throw conflict('funding_deadline_passed', 'funding window closed');
-    if (job.streams.some((x) => x.streamId === body.stream_id)) throw conflict('stream_reused', 'stream id already used');
-    const onchain = await this.d.bull.getStream(body.stream_id);
-    const problem = verifyFundedStream(onchain, { payer: job.buyer, payee: s.payee, arbiter: this.d.executor.address, amountUsdg: s.amountUsdg, durationSeconds: s.durationSeconds });
-    if (problem) throw bad('stream_mismatch', `stream ${body.stream_id} does not match: ${problem}`);
-    s.status = onchain.paused ? 'paused' : 'active';
-    s.streamId = body.stream_id;
-    s.txHashes = body.tx_hashes ?? [];
-    s.fundedAt = this.now;
-    s.start = onchain.start;
-    s.end = onchain.end;
-    s.steps = [];
-    await this.onStreamFunded(job, s);
-    this.d.store.put(C.jobs, job);
-    return this.jobView(job);
+    this.ownJob(caller, jobId);
+    if (typeof body.stream_id !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(body.stream_id)) throw bad('bad_stream_id', 'stream_id is required');
+    return this.locked(`job:${jobId}`, async () => {
+      const job = this.getJobDoc(jobId);
+      const s = job.streams.find((x) => x.key === body.stream_key);
+      if (!s) throw bad('unknown_stream', `no stream ${body.stream_key} on this job`);
+      if (s.status !== 'awaiting_funding') throw conflict('already_funded', 'stream already confirmed');
+      if (s.deadline < this.now) throw conflict('funding_deadline_passed', 'funding window closed');
+      // a stream id can back exactly one Attesta stream, across all jobs
+      if (this.d.store.get(C.usedStreams, body.stream_id)) throw conflict('stream_reused', 'stream id already used');
+      const onchain = await this.d.bull.getStream(body.stream_id);
+      const problem = verifyFundedStream(onchain, { payer: job.buyer, payee: s.payee, arbiter: this.d.executor.address, amountUsdg: s.amountUsdg, durationSeconds: s.durationSeconds });
+      if (problem) throw bad('stream_mismatch', `stream ${body.stream_id} does not match: ${problem}`);
+      if (this.d.store.get(C.usedStreams, body.stream_id)) throw conflict('stream_reused', 'stream id already used');
+      this.d.store.put(C.usedStreams, { id: body.stream_id, jobId: job.id, key: s.key });
+      s.status = onchain.paused ? 'paused' : 'active';
+      s.streamId = body.stream_id;
+      s.txHashes = body.tx_hashes ?? [];
+      s.fundedAt = this.now;
+      s.start = onchain.start;
+      s.end = onchain.end;
+      s.steps = [];
+      await this.onStreamFunded(job, s);
+      this.d.store.put(C.jobs, job);
+      return this.jobView(job);
+    });
+  }
+
+  /** Read-modify-write a provider synchronously so concurrent heartbeats are never overwritten. */
+  private updateProvider(id: string, fn: (p: Provider) => void): Provider {
+    const p = this.d.store.get<Provider>(C.providers, id);
+    if (!p) throw notFound('provider');
+    fn(p);
+    return this.d.store.put(C.providers, p);
   }
 
   private async onStreamFunded(job: Job, s: StreamRef) {
@@ -629,6 +736,11 @@ export class Market {
   // ------------------------------------------------------------------ provider: job attestation and meters
   async attestJob(caller: Caller, jobId: string, report: AttestationReport, signature: string) {
     const p = this.myProvider(caller);
+    if (!report || typeof signature !== 'string') throw bad('bad_attestation', 'report and signature are required');
+    return this.locked(`job:${jobId}`, () => this.attestJobLocked(p, jobId, report, signature));
+  }
+
+  private async attestJobLocked(p: Provider, jobId: string, report: AttestationReport, signature: string) {
     const job = this.getJobDoc(jobId);
     if (job.providerId !== p.id) throw notFound('job');
     if (job.state !== 'provisioning') throw conflict('bad_state', `job is ${job.state}`);
@@ -645,8 +757,11 @@ export class Market {
       await this.pauseAll(job, 'attestation failed');
       await this.failover(job, `attestation failed: ${decision.reason}`);
     } else {
-      node.lastAttestation = job.attestation!;
-      this.d.store.put(C.providers, p);
+      const rec = job.attestation!;
+      this.updateProvider(p.id, (fp) => {
+        const fn = fp.nodes.find((n) => n.nodeId === node.nodeId);
+        if (fn) fn.lastAttestation = rec;
+      });
       transition(job, 'running', 'panel', '2-of-3 attest_ok', this.now);
       transition(job, 'streaming', 'attesta', 'interval stream live', this.now);
       const cur = job.intervals.at(-1)!;
@@ -661,44 +776,58 @@ export class Market {
 
   async pushMeter(caller: Caller, jobId: string, body: { meter: Meter; signature: string }) {
     const p = this.myProvider(caller);
-    const job = this.getJobDoc(jobId);
-    if (job.providerId !== p.id) throw notFound('job');
-    const iv = job.intervals[body.meter?.interval_index];
-    if (!iv || iv.providerId !== p.id) throw bad('bad_interval', 'unknown interval');
-    if (iv.meter) throw conflict('already_metered', 'interval already has a meter');
-    iv.meter = { meter: body.meter, signature: body.signature, signer: p.agentKey, hash: meterHash(body.meter, body.signature), receivedAt: this.now };
-    this.d.store.put(C.jobs, job);
-    await this.tickJob(job.id);
+    if (!body?.meter || typeof body.signature !== 'string' || !Number.isInteger(body.meter.interval_index)) throw bad('bad_meter', 'meter and signature are required');
+    await this.locked(`job:${jobId}`, async () => {
+      const job = this.getJobDoc(jobId);
+      if (job.providerId !== p.id) throw notFound('job');
+      const iv = job.intervals[body.meter.interval_index];
+      if (!iv || iv.providerId !== p.id) throw bad('bad_interval', 'unknown interval');
+      if (iv.state !== 'streaming') throw conflict('interval_not_open', `interval is ${iv.state}`);
+      if (iv.meter) throw conflict('already_metered', 'interval already has a meter');
+      iv.meter = { meter: body.meter, signature: body.signature, signer: p.agentKey, hash: meterHash(body.meter, body.signature), receivedAt: this.now };
+      this.d.store.put(C.jobs, job);
+    });
+    await this.tickJob(jobId);
     return { accepted: true };
   }
 
   // ------------------------------------------------------------------ buyer: close / extend
   async close(caller: Caller, jobId: string, previewId: string | undefined, reason = 'buyer early close') {
-    const job = this.ownJob(caller, jobId);
-    this.consumePreview(caller, previewId, 'close', { jobId });
-    this.recordMutation(caller, 'close');
-    await this.beginClose(job, reason);
-    this.d.store.put(C.jobs, job);
-    return this.jobView(job);
+    this.ownJob(caller, jobId);
+    return this.locked(`job:${jobId}`, async () => {
+      const job = this.getJobDoc(jobId);
+      const pv = this.checkPreview(caller, previewId, 'close', { jobId });
+      if (isTerminal(job.state)) throw conflict('job_finished', `job is ${job.state}`);
+      await this.beginClose(job, reason);
+      this.d.store.put(C.jobs, job);
+      this.markPreviewUsed(pv);
+      this.recordMutation(caller, 'close');
+      return this.jobView(job);
+    });
   }
 
   async extend(caller: Caller, jobId: string, previewId: string | undefined, extraHours: number) {
-    const job = this.ownJob(caller, jobId);
-    const pv = this.consumePreview(caller, previewId, 'extend', { jobId });
-    if (pv.extraHours !== extraHours) throw bad('preview_mismatch', 'extra_hours differs from the preview');
-    const add = Math.ceil((extraHours * 3600) / job.intervalSeconds);
-    const pl = plan({ netPerGpuHour: fromRaw(toRaw(job.netPerHourUsdg) / BigInt(job.gpus)), gpus: job.gpus, feeBps: job.feeBps, intervalSeconds: job.intervalSeconds, hours: extraHours, capUsdg: null });
-    job.plannedIntervals += add;
-    job.authorizedUsdg = fromRaw(toRaw(job.authorizedUsdg) + toRaw(pl.lineItems.totalUsdg));
-    job.previewIds.push(pv.id);
-    const n = job.streams.filter((s) => s.kind === 'fee').length;
-    job.streams.push(await this.prepareStream(job, `fee:${n}`, this.d.cfg.treasuryAddress, pl.lineItems.attestaFeeUsdg, add * job.intervalSeconds));
-    this.recordMutation(caller, 'extend');
-    this.d.store.put(C.jobs, job);
-    // if the job had stopped at its last verified interval and is waiting, open the next one now
-    if (job.state === 'slice_verified') await this.openNextInterval(job);
-    this.d.store.put(C.jobs, job);
-    return this.jobView(job);
+    this.ownJob(caller, jobId);
+    return this.locked(`job:${jobId}`, async () => {
+      const job = this.getJobDoc(jobId);
+      const pv = this.checkPreview(caller, previewId, 'extend', { jobId });
+      if (pv.extraHours !== extraHours) throw bad('preview_mismatch', 'extra_hours differs from the preview');
+      if (isTerminal(job.state) || job.state === 'closing') throw conflict('job_finished', `job is ${job.state}`);
+      const add = Math.ceil((extraHours * 3600) / job.intervalSeconds);
+      const pl = plan({ netPerGpuHour: fromRaw(toRaw(job.netPerHourUsdg) / BigInt(job.gpus)), gpus: job.gpus, feeBps: job.feeBps, intervalSeconds: job.intervalSeconds, hours: extraHours, capUsdg: null });
+      const n = job.streams.filter((s) => s.kind === 'fee').length;
+      const feeStream = await this.prepareStream(job, `fee:${n}`, this.d.cfg.treasuryAddress, pl.lineItems.attestaFeeUsdg, add * job.intervalSeconds);
+      job.plannedIntervals += add;
+      job.authorizedUsdg = fromRaw(toRaw(job.authorizedUsdg) + toRaw(pl.lineItems.totalUsdg));
+      job.previewIds.push(pv.id);
+      job.streams.push(feeStream);
+      // if the job is waiting at a verified interval with nothing open, open the next one now
+      if (job.state === 'slice_verified') await this.openNextInterval(job);
+      this.d.store.put(C.jobs, job);
+      this.markPreviewUsed(pv);
+      this.recordMutation(caller, 'extend');
+      return this.jobView(job);
+    });
   }
 
   // ------------------------------------------------------------------ worker tick
@@ -710,10 +839,21 @@ export class Market {
         this.log(`tick ${j.id} failed: ${(e as Error).message}`);
       }
     }
-    for (const p of this.d.store.list<Provider>(C.providers, (x) => x.listed)) await this.refreshListing(p);
+    for (const p of this.d.store.list<Provider>(C.providers, (x) => x.listed)) {
+      try {
+        await this.refreshListing(p);
+      } catch (e) {
+        this.log(`listing refresh ${p.id} failed: ${(e as Error).message}`);
+      }
+    }
+    for (const c of this.d.store.list<{ id: string; expiresAt: number }>(C.challenges, (x) => x.expiresAt < this.now)) this.d.store.delete(C.challenges, c.id);
   }
 
-  async tickJob(id: string) {
+  tickJob(id: string) {
+    return this.locked(`job:${id}`, () => this.tickJobLocked(id));
+  }
+
+  private async tickJobLocked(id: string) {
     const job = this.getJobDoc(id);
     const before = JSON.stringify(job);
     const now = this.now;
@@ -786,16 +926,14 @@ export class Market {
     if (slice.status === 'active') slice.status = 'completed';
     if (d.passed) {
       iv.state = 'verified';
-      p.score.verifiedIntervals++;
-      this.d.store.put(C.providers, p);
+      this.updateProvider(p.id, (x) => x.score.verifiedIntervals++);
       transition(job, 'slice_verified', 'panel', `2-of-3 meter_ok on interval ${iv.index}`, this.now);
       const verified = job.intervals.filter((x) => x.state === 'verified').length;
       if (verified >= job.plannedIntervals) await this.beginClose(job, 'planned duration complete');
       else await this.openNextInterval(job);
     } else {
       iv.state = 'failed';
-      p.score.failedIntervals++;
-      this.d.store.put(C.providers, p);
+      this.updateProvider(p.id, (x) => x.score.failedIntervals++);
       // the interval already vested to the provider: credit the buyer, to be covered by the bond
       this.issueCredit(job, toRaw(iv.netUsdg), `interval ${iv.index} failed verification (${d.reason}); recoverable from provider bond`);
       await this.pauseAll(job, 'meter failed');
@@ -817,9 +955,7 @@ export class Market {
   }
 
   private async failover(job: Job, reason: string) {
-    const old = this.d.store.get<Provider>(C.providers, job.providerId)!;
-    old.score.failovers++;
-    this.d.store.put(C.providers, old);
+    const old = this.updateProvider(job.providerId, (x) => x.score.failovers++);
     this.freeNode(job);
     const curNet = toRaw(job.netPerHourUsdg);
     const rank = { aggregated: 0, bonded_attested: 1, confidential: 2 } as const;
@@ -839,22 +975,29 @@ export class Market {
       return;
     }
     if (job.state === 'paused' || job.state === 'degraded') transition(job, 'failover', 'attesta', `${reason}; moving to ${next.provider_id}`, this.now);
-    const np = this.d.store.get<Provider>(C.providers, next.provider_id)!;
-    const node = np.nodes.find((n) => n.nodeId === next.node_id)!;
-    node.busyJobId = job.id;
-    this.d.store.put(C.providers, np);
+    const np = this.updateProvider(next.provider_id, (x) => {
+      const n = x.nodes.find((y) => y.nodeId === next.node_id);
+      if (n) n.busyJobId = job.id;
+    });
     job.failovers.push({ from: job.providerId, to: np.id, at: this.now, reason });
     job.providerId = np.id;
-    job.nodeId = node.nodeId;
+    job.nodeId = next.node_id;
     job.attestationNonce = randomBytes(16).toString('hex');
     delete job.attestation;
-    // the interrupted interval: buyer cancels it (unvested returns); a fresh interval goes to the new host
+    // the interrupted interval: buyer cancels it (unvested returns); a fresh interval goes to the new host.
+    // An interval that was offered but never funded is withdrawn so it cannot be paid to the old host.
     const cur = job.intervals.at(-1)!;
     if (cur.state === 'streaming' || cur.state === 'awaiting_funding') cur.state = 'cancelled';
+    for (const s of job.streams) if (s.status === 'awaiting_funding' && s.kind === 'provider') s.status = 'abandoned';
     const index = job.intervals.length;
     const net = job.intervals[0]!.netUsdg;
     job.intervals.push({ index, providerId: np.id, netUsdg: net, state: 'awaiting_funding', votes: [] });
-    job.streams.push(await this.prepareStream(job, `slice:${index}`, np.payoutWallet, net, job.intervalSeconds, index));
+    try {
+      job.streams.push(await this.prepareStream(job, `slice:${index}`, np.payoutWallet, net, job.intervalSeconds, index));
+    } catch (e) {
+      job.intervals.at(-1)!.state = 'cancelled';
+      await this.beginClose(job, `${reason}; could not prepare replacement payment: ${(e as Error).message}`);
+    }
   }
 
   private async provisionFailed(job: Job, reason: string) {
@@ -1052,16 +1195,15 @@ export class Market {
           actions.push({ kind: 'fund', stream_key: s.key, amount_usdg: s.amountUsdg, bull_fee_usd: s.bullFeeUsd, deadline: new Date(s.deadline).toISOString(), steps: s.steps, why: s.kind === 'fee' ? 'Attesta fee stream (refundable if you stop early)' : `provider stream for interval ${s.intervalIndex}` });
         }
       }
-      const needCancel = job.state === 'closing' || job.state === 'credit_issued' || job.state === 'paused' || job.state === 'failover';
-      if (needCancel) {
-        for (const s of job.streams.filter((x) => x.streamId && x.status !== 'cancelled' && x.status !== 'completed')) {
-          const st = await this.d.bull.getStream(s.streamId!);
-          if (st.status !== 'cancelled' && toRaw(st.unvested) > 0n && st.cancelTransaction) {
-            if (job.state !== 'closing' && job.state !== 'credit_issued' && s.kind === 'fee') continue;
-            const cur = job.intervals.find((i) => s.intervalIndex === i.index);
-            if ((job.state === 'paused' || job.state === 'failover') && cur?.state !== 'cancelled' && s.kind === 'provider') continue;
-            actions.push({ kind: 'cancel', stream_key: s.key, stream_id: s.streamId!, transaction: st.cancelTransaction, why: `recover ${st.unvested} unvested USDG` });
-          }
+      // Cancel actions: every funded stream once the job is closing/credited, and — at any time —
+      // the stream of an interval that was interrupted by a failover (its unvested part is the buyer's).
+      const all = job.state === 'closing' || job.state === 'credit_issued';
+      for (const s of job.streams.filter((x) => x.streamId && x.status !== 'cancelled' && x.status !== 'completed')) {
+        const iv = s.kind === 'provider' ? job.intervals.find((i) => i.index === s.intervalIndex) : undefined;
+        if (!all && iv?.state !== 'cancelled') continue;
+        const st = await this.d.bull.getStream(s.streamId!);
+        if (st.status !== 'cancelled' && toRaw(st.unvested) > 0n && st.cancelTransaction) {
+          actions.push({ kind: 'cancel', stream_key: s.key, stream_id: s.streamId!, transaction: st.cancelTransaction, why: `recover ${st.unvested} unvested USDG` });
         }
       }
     }
