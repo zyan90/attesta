@@ -7,6 +7,7 @@
 //
 // Workload execution (docker run of the job image) is the operator's runtime hook: set
 // RUN_HOOK to a script that receives JOB_ID / IMAGE / COMMAND in env.
+process.env.TZ = 'UTC'; // all times are UTC
 import { spawn } from 'node:child_process';
 import { createClient } from '../src/sdk/client.ts';
 import { signerFromKey } from '../src/trust/signing.ts';

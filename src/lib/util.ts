@@ -62,3 +62,11 @@ export class ManualClock implements Clock {
   }
 }
 export const iso = (ms: number) => new Date(ms).toISOString();
+
+// Time convention (whole codebase): internally every instant is a Unix epoch (UTC by definition) —
+// milliseconds in records, seconds where a protocol signs it (meters, attestations, x402, Bull).
+// Every time field the API returns is ISO-8601 UTC with a trailing "Z". Never format local time.
+/** Epoch milliseconds -> "YYYY-MM-DDTHH:mm:ss.sssZ" (UTC), null-safe. */
+export const utcMs = (ms: number | null | undefined): string | null => (typeof ms === 'number' && Number.isFinite(ms) ? new Date(ms).toISOString() : null);
+/** Epoch seconds -> ISO-8601 UTC, null-safe. */
+export const utcS = (s: number | null | undefined): string | null => (typeof s === 'number' && Number.isFinite(s) ? new Date(s * 1000).toISOString() : null);

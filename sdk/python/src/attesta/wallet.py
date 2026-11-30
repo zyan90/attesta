@@ -109,7 +109,11 @@ def create_payment_payload(wallet: Wallet, required: dict[str, Any], accepted: d
         "deadline": str(now_s + int(accepted["maxTimeoutSeconds"])),
         "witness": {"to": accepted["payTo"], "validAfter": str(now_s - 60)},
     }
-    signature = wallet.sign_typed_data(permit2_typed_data(auth))
+    # the chain comes from the server's requirements ("eip155:<id>"), e.g. 4663 mainnet, 46630 testnet
+    network = str(accepted.get("network", ""))
+    if not network.startswith("eip155:") or not network[7:].isdigit():
+        raise ValueError(f"unsupported x402 network {network!r}")
+    signature = wallet.sign_typed_data(permit2_typed_data(auth, int(network[7:])))
     acc = dict(accepted)
     acc["extra"] = {**(accepted.get("extra") or {}), "assetTransferMethod": "permit2"}
     return {"x402Version": 2, "resource": required.get("resource"), "accepted": acc, "payload": {"signature": signature, "permit2Authorization": auth}}

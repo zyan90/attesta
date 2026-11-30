@@ -1,3 +1,5 @@
+// All times are UTC. Pin the process timezone so nothing can ever render local time.
+process.env.TZ = 'UTC';
 import { createApp } from './app.ts';
 import { buildApi } from './api/server.ts';
 

@@ -6,7 +6,7 @@
 // Permit2 (0x0000...8BA3) and the canonical x402ExactPermit2Proxy (0x4020...0001) ARE deployed on
 // chain 4663; the proxy's WITNESS_TYPE_STRING was read on chain and matches the post-audit spec.
 import { randomBytes } from 'node:crypto';
-import { LOCKED } from '../config.ts';
+import { LOCKED, NETWORK } from '../config.ts';
 
 export const X402_VERSION = 2;
 export const X402 = {
@@ -14,8 +14,8 @@ export const X402 = {
   permit2: '0x000000000022D473030F116dDEE9F6B43aC78BA3',
   proxy: '0x402085c248EeA27D92E8b30b2C58ed07f9E20001',
   asset: LOCKED.usdg,
-  // USDG EIP-712 domain, reproduced from its on-chain DOMAIN_SEPARATOR
-  assetName: 'Global Dollar',
+  // USDG EIP-712 domain, reproduced from its on-chain DOMAIN_SEPARATOR (testnet: the test token's)
+  assetName: NETWORK.testnet ? 'Test Global Dollar' : 'Global Dollar',
   assetVersion: '1',
 } as const;
 
@@ -74,7 +74,7 @@ export function unb64<T>(s: string): T {
 }
 
 /** EIP-712 typed data that Permit2.permitWitnessTransferFrom checks (witness = proxy's Witness). */
-export function permit2TypedData(a: Permit2Authorization, chainId = LOCKED.chainId) {
+export function permit2TypedData(a: Permit2Authorization, chainId: number = LOCKED.chainId) {
   // lowercase hex is always a valid address (no checksum to get wrong); the signed bytes are identical
   const addr = (s: string) => s.toLowerCase() as `0x${string}`;
   return {
@@ -132,6 +132,9 @@ export async function createPaymentPayload(
     // a little slack below "now" so a few seconds of clock difference with the chain do not matter
     witness: { to: accepted.payTo, validAfter: String(nowS - 60) },
   };
-  const signature = await signer.signTypedData(permit2TypedData(auth));
+  // the chain comes from the server's requirements (eip155:<id>), never from this build's config
+  const chainId = Number(/^eip155:(\d+)$/.exec(accepted.network)?.[1]);
+  if (!Number.isInteger(chainId) || chainId <= 0) throw new Error(`unsupported x402 network ${accepted.network}`);
+  const signature = await signer.signTypedData(permit2TypedData(auth, chainId));
   return { x402Version: X402_VERSION, resource: required.resource, accepted: { ...accepted, extra: { ...accepted.extra, assetTransferMethod: 'permit2' } }, payload: { signature, permit2Authorization: auth } };
 }

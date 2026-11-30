@@ -1,5 +1,5 @@
 // Wires config, store, Bull, executor, panel, screening and supply adapters into one Market.
-import { loadConfig, type Config } from './config.ts';
+import { LOCKED, NETWORK, loadConfig, type Config } from './config.ts';
 import { Store } from './lib/store.ts';
 import { isAddress, sameAddr, systemClock, type Clock } from './lib/util.ts';
 import { Market } from './engine/market.ts';
@@ -35,7 +35,10 @@ export interface App {
  */
 async function checkClock(rpcUrl: string, clock: Clock) {
   const { createPublicClient, http } = await import('viem');
-  const b = await createPublicClient({ transport: http(rpcUrl) }).getBlock({ blockTag: 'latest' });
+  const client = createPublicClient({ transport: http(rpcUrl) });
+  const id = await client.getChainId();
+  if (id !== LOCKED.chainId) throw new Error(`ROBINHOOD_RPC_URL serves chain ${id}, but CHAIN_NETWORK=${NETWORK.name} expects ${LOCKED.chainId}`);
+  const b = await client.getBlock({ blockTag: 'latest' });
   const skew = Math.floor(clock.now() / 1000) - Number(b.timestamp);
   if (Math.abs(skew) > 60) {
     throw new Error(`server clock is ${skew > 0 ? 'ahead of' : 'behind'} Robinhood Chain by ${Math.abs(skew)} s; sync the system clock (NTP) before running live`);
@@ -48,6 +51,10 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
   const base = loadConfig();
   const cfg: Config = { ...base, ...opts.cfg, akash: { ...base.akash, ...opts.cfg?.akash }, x402: { ...base.x402, ...opts.cfg?.x402 } } as Config;
   const clock = opts.clock ?? systemClock;
+  if (NETWORK.testnet) {
+    if (cfg.bullMode === 'http') throw new Error('Bull has no Robinhood testnet deployment: use BULL_MODE=fake on CHAIN_NETWORK=robinhood-testnet (Bull is tested on mainnet with small amounts)');
+    if (cfg.x402.mode === 'http' && !isAddress(NETWORK.usdg)) throw new Error('CHAIN_NETWORK=robinhood-testnet needs USDG_ADDRESS (deploy one with scripts/testnet/deploy-test-usdg.ts)');
+  }
   const store = new Store(opts.dbPath ?? cfg.dbPath);
   let bull: BullClient;
   let executor: Executor;

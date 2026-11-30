@@ -11,12 +11,12 @@ import { randomBytes } from 'node:crypto';
 import { LOCKED, type Config } from '../config.ts';
 import { fromRaw, sum, toRaw, type Raw } from '../lib/money.ts';
 import type { Store } from '../lib/store.ts';
-import { AppError, bad, conflict, forbidden, hashOf, isAddress, newId, notFound, sameAddr, sha256, type Clock } from '../lib/util.ts';
+import { AppError, bad, conflict, forbidden, hashOf, isAddress, newId, notFound, sameAddr, sha256, utcMs, utcS, type Clock } from '../lib/util.ts';
 import { MAX_HOURS, plan, planIntervals, takeBps } from '../domain/pricing.ts';
 import { defaultPolicy, effectiveJobCap, evaluate, isTightening, policyHash } from '../domain/policy.ts';
 import { isTerminal, transition } from '../domain/stateMachine.ts';
 import type {
-  ApiKey, Credit, Interval, Job, JobState, Meter, Policy, Preview, PreviewAction, Provider, ProviderNode, Quote, Sku, StreamRef, TrustClass, Workload,
+  ApiKey, Credit, Interval, Job, JobState, Meter, Policy, Preview, PreviewAction, Provider, ProviderNode, Quote, Sku, StreamRef, TrustClass, Vote, Workload,
 } from '../domain/types.ts';
 import { verifyFundedStream, type BullClient, type BullStream } from '../settlement/bull.ts';
 import type { Executor } from '../settlement/executor.ts';
@@ -319,7 +319,8 @@ export class Market {
           attested: !!j.attestation?.verified,
           attestation_hash: j.attestation?.verified ? j.attestation.hash : null,
           workload: j.workload,
-          interval: cur && cur.start !== undefined ? { index: cur.index, start: cur.start, end: cur.end, state: cur.state, metered: !!cur.meter } : null,
+          // start/end stay Unix seconds (UTC): the agent signs them into the meter. *_utc are for humans.
+          interval: cur && cur.start !== undefined ? { index: cur.index, start: cur.start, end: cur.end, start_utc: utcS(cur.start), end_utc: utcS(cur.end), state: cur.state, metered: !!cur.meter } : null,
         };
       });
   }
@@ -335,7 +336,8 @@ export class Market {
       skus: [...new Set(p.nodes.map((n) => n.sku))],
       bond_usdg: p.bond?.amountUsdg ?? '0',
       bond_agreement_id: p.bond?.agreementId ?? null,
-      last_attested_at: p.nodes.map((n) => n.lastAttestation?.at ?? 0).reduce((a, b) => Math.max(a, b), 0) || null,
+      last_attested_at: utcMs(p.nodes.map((n) => n.lastAttestation?.at ?? 0).reduce((a, b) => Math.max(a, b), 0) || null),
+      last_heartbeat_at: utcMs(p.lastHeartbeatAt),
       score: p.score,
     };
   }
@@ -392,7 +394,7 @@ export class Market {
       price_net_usdg_per_gpu_hour: n.priceNetPerGpuHour,
       attesta_fee_bps: bps,
       price_usdg_per_gpu_hour: fromRaw(gross),
-      last_attested_at: n.lastAttestation?.at ?? null,
+      last_attested_at: utcMs(n.lastAttestation?.at),
       reputation: p.score,
     };
   }
@@ -1286,16 +1288,18 @@ export class Market {
         streams_contract: LOCKED.bull.stream,
         streams: funded.map((s) => ({ key: s.key, stream_id: s.streamId, tx_hashes: s.txHashes ?? [], payee: s.payee, deposit_usdg: s.amountUsdg, vested_usdg: s.vestedUsdg, status: s.status, bull_url: `https://www.bull.family/api/v1/streams/${s.streamId}?chain=${LOCKED.chain}` })),
       },
-      attestation: job.attestation ? { hash: job.attestation.hash, platform: job.attestation.platform, verified: job.attestation.verified, votes: job.attestVotes } : null,
-      intervals: job.intervals.map((i) => ({ index: i.index, provider_id: i.providerId, state: i.state, start: i.start ?? null, end: i.end ?? null, net_usdg: i.netUsdg, meter: i.meter ? { hash: i.meter.hash, signer: i.meter.signer, signature: i.meter.signature, body: i.meter.meter } : null, votes: i.votes })),
-      live_votes: job.liveVotes,
+      attestation: job.attestation ? { hash: job.attestation.hash, platform: job.attestation.platform, verified: job.attestation.verified, verified_at: utcMs(job.attestation.at), votes: job.attestVotes.map(voteView) } : null,
+      // meter bodies stay exactly as signed (Unix seconds, UTC); start/end here are ISO UTC
+      intervals: job.intervals.map((i) => ({ index: i.index, provider_id: i.providerId, state: i.state, start: utcS(i.start), end: utcS(i.end), net_usdg: i.netUsdg, meter: i.meter ? { hash: i.meter.hash, signer: i.meter.signer, signature: i.meter.signature, received_at: utcMs(i.meter.receivedAt), body: i.meter.meter } : null, votes: i.votes.map(voteView) })),
+      live_votes: job.liveVotes.map(voteView),
       panel: { size: LOCKED.panel.size, threshold: LOCKED.panel.threshold, seats: this.d.panel.seats.map((s) => ({ address: s.signer.address, seat: s.seat })), executor: this.d.executor.address, disclosure: PANEL_DISCLOSURE },
       policy_hash: job.policyHash,
       preview_ids: job.previewIds,
-      failovers: job.failovers,
+      failovers: job.failovers.map((f) => ({ ...f, at: utcMs(f.at) })),
       close_reason: job.closeReason ?? null,
-      history: job.history,
-      settled_at: new Date(this.now).toISOString(),
+      history: job.history.map((h) => ({ ...h, at: utcMs(h.at) })),
+      created_at: utcMs(job.createdAt),
+      settled_at: utcMs(this.now),
     };
     const receipt_hash = hashOf(body);
     job.receiptHash = receipt_hash;
@@ -1311,7 +1315,7 @@ export class Market {
 
   credits(wallet: string) {
     const list = this.d.store.list<Credit>(C.credits, (c) => sameAddr(c.wallet, wallet));
-    return { wallet: wallet.toLowerCase(), balance_usdg: fromRaw(sum(...list.filter((c) => !c.consumedBy).map((c) => toRaw(c.amountUsdg)))), credits: list.map((c) => ({ amount_usdg: c.amountUsdg, reason: c.reason, job_id: c.jobId, at: new Date(c.createdAt).toISOString(), consumed_by: c.consumedBy ?? null })) };
+    return { wallet: wallet.toLowerCase(), balance_usdg: fromRaw(sum(...list.filter((c) => !c.consumedBy).map((c) => toRaw(c.amountUsdg)))), credits: list.map((c) => ({ amount_usdg: c.amountUsdg, reason: c.reason, job_id: c.jobId, at: utcMs(c.createdAt), consumed_by: c.consumedBy ?? null })) };
   }
 
   listJobs(caller: Caller) {
@@ -1327,7 +1331,7 @@ export class Market {
     if (withActions) {
       for (const s of job.streams) {
         if (s.status === 'awaiting_funding') {
-          actions.push({ kind: 'fund', stream_key: s.key, amount_usdg: s.amountUsdg, bull_fee_usd: s.bullFeeUsd, deadline: new Date(s.deadline).toISOString(), steps: s.steps, why: s.kind === 'fee' ? 'Attesta fee stream (refundable if you stop early)' : `provider stream for interval ${s.intervalIndex}` });
+          actions.push({ kind: 'fund', stream_key: s.key, amount_usdg: s.amountUsdg, bull_fee_usd: s.bullFeeUsd, deadline: utcMs(s.deadline)!, steps: s.steps, why: s.kind === 'fee' ? 'Attesta fee stream (refundable if you stop early)' : `provider stream for interval ${s.intervalIndex}` });
         }
       }
       // Cancel actions: every funded stream once the job is closing/credited, and — at any time —
@@ -1355,7 +1359,7 @@ export class Market {
       interval_seconds: job.intervalSeconds,
       planned_intervals: job.plannedIntervals,
       verified_intervals: job.intervals.filter((i) => i.state === 'verified').length,
-      current_interval: cur ? { index: cur.index, state: cur.state, start: cur.start ?? null, end: cur.end ?? null, net_usdg: cur.netUsdg, metered: !!cur.meter } : null,
+      current_interval: cur ? { index: cur.index, state: cur.state, start: utcS(cur.start), end: utcS(cur.end), net_usdg: cur.netUsdg, metered: !!cur.meter } : null,
       authorized_usdg: job.authorizedUsdg,
       credits_usdg: job.creditsUsdg,
       policy_hash: job.policyHash,
@@ -1365,11 +1369,15 @@ export class Market {
       backend: job.akash ? { kind: 'akash', phase: job.akash.phase, dseq: job.akash.dseq ?? null, provider: job.akash.provider ?? null } : null,
       close_reason: job.closeReason ?? null,
       receipt_url: job.receiptHash ? `/v1/receipts/${job.id}` : null,
-      history: job.history.map((h) => ({ ...h, at: new Date(h.at).toISOString() })),
-      created_at: new Date(job.createdAt).toISOString(),
+      history: job.history.map((h) => ({ ...h, at: utcMs(h.at) })),
+      created_at: utcMs(job.createdAt),
+      updated_at: utcMs(job.updatedAt),
     };
   }
 }
+
+/** Panel votes are signed with `at` (epoch ms) in the signed body: keep it, add the UTC form. */
+const voteView = (v: Vote) => ({ ...v, at_utc: utcMs(v.at) });
 
 export type JobView = Awaited<ReturnType<Market['jobView']>>;
 export type { JobState };

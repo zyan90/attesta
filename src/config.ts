@@ -2,10 +2,31 @@
 // without a recorded product decision. PENDING values are defaults awaiting confirmation
 // and can be overridden by env.
 
+/**
+ * Deployment network (CHAIN_NETWORK). Mainnet is the product; the testnet exists so the on-chain
+ * pieces that are deployed there (Permit2 + the x402 proxy) can be exercised with a test token
+ * before mainnet. Bull and USDG are NOT on Robinhood testnet (checked 2026-11-30).
+ */
+export const NETWORKS = {
+  robinhood: { name: 'robinhood', chainId: 4663, rpc: 'https://rpc.mainnet.chain.robinhood.com', explorer: 'https://robinhoodchain.blockscout.com', usdg: '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168', testnet: false, bull: true },
+  'robinhood-testnet': { name: 'robinhood-testnet', chainId: 46630, rpc: 'https://rpc.testnet.chain.robinhood.com', explorer: 'https://explorer.testnet.chain.robinhood.com', usdg: '', testnet: true, bull: false },
+} as const;
+export type NetworkName = keyof typeof NETWORKS;
+
+function resolveNetwork(env: NodeJS.ProcessEnv) {
+  const name = (env.CHAIN_NETWORK || 'robinhood') as NetworkName;
+  const n = NETWORKS[name];
+  if (!n) throw new Error(`config: CHAIN_NETWORK must be one of ${Object.keys(NETWORKS).join(', ')}, got "${env.CHAIN_NETWORK}"`);
+  // on testnet USDG is a test token you deploy (scripts/testnet/deploy-test-usdg.ts)
+  const usdg = n.testnet ? (env.USDG_ADDRESS ?? '') : n.usdg;
+  return { ...n, usdg };
+}
+export const NETWORK = resolveNetwork(process.env);
+
 export const LOCKED = {
-  chain: 'robinhood' as const,
-  chainId: 4663,
-  usdg: '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168',
+  chain: 'robinhood' as const, // Bull's chain name (Bull serves mainnet only)
+  chainId: NETWORK.chainId,
+  usdg: NETWORK.usdg,
   skus: ['H100', 'H200'] as const,
   vramGb: { H100: 80, H200: 141 } as const,
   maxGpus: 8,
@@ -135,7 +156,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     bullMode: mode('BULL_MODE', env.BULL_MODE, ['fake', 'http'], 'fake'),
     bullApiBase: str(env.BULL_API_BASE, 'https://www.bull.family'),
     bullPartnerRef: str(env.BULL_PARTNER_REF, ''),
-    rpcUrl: str(env.ROBINHOOD_RPC_URL, 'https://rpc.mainnet.chain.robinhood.com'),
+    rpcUrl: str(env.ROBINHOOD_RPC_URL, NETWORK.rpc),
     executorPrivateKey: str(env.EXECUTOR_PRIVATE_KEY, ''),
     executorAddress: str(env.EXECUTOR_ADDRESS, '0x000000000000000000000000000000000000E1EC'),
     treasuryAddress: str(env.TREASURY_ADDRESS, '0x000000000000000000000000000000000000A77E'),

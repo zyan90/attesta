@@ -20,6 +20,14 @@ npm start         # API on :8787, MCP at POST /mcp
 
 `BULL_MODE=fake` (default) simulates Bull in memory and exposes `/dev/wallet/*` endpoints that stand in for a wallet sending Bull transactions (never present in `http` mode). `BULL_MODE=http` talks to live Bull on Robinhood Chain and needs `EXECUTOR_PRIVATE_KEY` (the arbiter wallet, funded with a little ETH for pause/resume gas) and `TREASURY_ADDRESS`. See `.env.example`.
 
+## Going live (testnet first)
+
+1. **Testnet** (`CHAIN_NETWORK=robinhood-testnet`, chain 46630): get test ETH at faucet.testnet.chain.robinhood.com, `npm run testnet:deploy-usdg` (no USDG on testnet), `npm run testnet:fund-wallet`, then run with `X402_MODE=http` to exercise real on-chain x402 settlement. Bull and Akash have no testnet: keep `BULL_MODE=fake`, `AKASH_MODE=fake`.
+2. **Mainnet, tiny amounts**: `BULL_MODE=http` / `AKASH_MODE=http` with the $1,000 cap and a single 1-GPU, 15-minute job.
+3. Before every live start: `npm run preflight` (network, clock vs chain, contracts, Bull pins, wallet roles, gas, keys) must report no blockers.
+
+All times are UTC: records are Unix epochs, every API time field is ISO-8601 with `Z`.
+
 ## How a rental works
 
 1. `POST /v1/quotes` → 60 s quote. `POST /v1/spend/preview` → policy check, exact cost, max exposure.
