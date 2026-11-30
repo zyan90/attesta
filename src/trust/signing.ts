@@ -18,6 +18,8 @@ export interface Signer {
   address: string;
   sign(domain: string, body: unknown): Promise<string>;
   signText(text: string): Promise<string>;
+  /** EIP-712 typed data (used for x402 Permit2 payments). */
+  signTypedData(td: any): Promise<string>;
 }
 
 export function signerFromKey(pk?: string): Signer {
@@ -26,6 +28,7 @@ export function signerFromKey(pk?: string): Signer {
     address: account.address,
     sign: (domain, body) => account.signMessage({ message: digestMessage(domain, body) }),
     signText: (text) => account.signMessage({ message: text }),
+    signTypedData: (td) => account.signTypedData(td),
   };
 }
 

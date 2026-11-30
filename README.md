@@ -38,6 +38,23 @@ npm run akash:check   # read-only: what Attesta would list from live Akash right
 
 Live mode needs `AKASH_API_KEY`, `AKASH_PAYOUT_ADDRESS`, `AKASH_BOND_AGREEMENT_ID` and `AKASH_ACT_USD` (see `.env.example`). `AKASH_MODE=fake` runs the whole flow against an in-memory Akash.
 
+## x402 (pay-per-call, no account)
+
+`X402_MODE=http` serves x402 v2 "exact" payments in USDG on Robinhood Chain (`eip155:4663`). USDG has no EIP-3009, so payments use the spec's **Permit2** method through the canonical Permit2 and x402ExactPermit2Proxy contracts (both deployed on 4663). Attesta verifies and settles itself (no public facilitator serves this chain), settling on chain before it serves the response.
+
+| Route | Price | What |
+| --- | --- | --- |
+| `POST /x402/v1/quotes` | `X402_QUOTE_PRICE_USDG` | quote, unlimited (free `/v1/quotes` is rate-limited) |
+| `POST /x402/v1/holds` | `X402_HOLD_PRICE_USDG` | 5-minute GPU hold bound to the payer's wallet |
+| `GET /x402/discovery/resources` | free | x402 discovery listing (for Bazaar / agentic.market) |
+
+Buyers approve Permit2 for USDG once (a `412 PERMIT2_ALLOWANCE_REQUIRED` says so). Payment windows are judged on chain time; the 402 response's `Date` header carries it and both SDKs sign against it. Job escrow, streams and bonds never use x402. `npm run x402:check` exercises the live contracts read-only.
+
+## SDKs
+
+- TypeScript: `src/sdk/client.ts` (`createClient`, incl. `client.x402.quote/hold`).
+- Python: [`sdk/python`](sdk/python) — `pip install "attesta[wallet]"`, sync `Client` + `AsyncClient`, pydantic models, wallet sign-in and x402 payments. Its tests run against the real server.
+
 ## Provider agent
 
 ```sh
@@ -60,4 +77,4 @@ test            acceptance + unit tests
 
 ## Not in this MVP
 
-RunPod adapter (needs written reseller consent), x402 routes, Python SDK, confidential-class evidence verification (TDX/SEV-SNP/NVIDIA CC verifier plugin), Ponder indexer (funding is confirmed by reading the stream through Bull), independent verifier operators, Postgres. License: proprietary (see `LICENSE`).
+RunPod adapter (needs written reseller consent), confidential-class evidence verification (TDX/SEV-SNP/NVIDIA CC verifier plugin), Ponder indexer (funding is confirmed by reading the stream through Bull), independent verifier operators, Postgres. License: proprietary (see `LICENSE`).

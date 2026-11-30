@@ -58,6 +58,9 @@ export interface AkashConfig {
 
 export interface Config {
   akash: AkashConfig;
+  x402: import('./x402/routes.ts').X402Config;
+  /** Free (unpaid) quotes and offer searches per client IP per minute. */
+  freeRequestsPerMinute: number;
   port: number;
   dbPath: string;
   publicBaseUrl: string;
@@ -118,6 +121,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       memGiPerGpu: num(env.AKASH_MEM_GI_PER_GPU, 64),
       storageGi: num(env.AKASH_STORAGE_GI, 200),
     },
+    x402: {
+      mode: mode('X402_MODE', env.X402_MODE, ['off', 'fake', 'http'], 'off'),
+      facilitatorKey: str(env.X402_FACILITATOR_PRIVATE_KEY, ''),
+      quotePriceUsdg: str(env.X402_QUOTE_PRICE_USDG, '0.001'),
+      holdPriceUsdg: str(env.X402_HOLD_PRICE_USDG, '0.05'),
+      maxTimeoutSeconds: num(env.X402_MAX_TIMEOUT_SECONDS, 60),
+    },
+    freeRequestsPerMinute: num(env.FREE_REQUESTS_PER_MINUTE, 60),
     port: num(env.PORT, 8787),
     dbPath: str(env.DB_PATH, './attesta.db'),
     publicBaseUrl: str(env.PUBLIC_BASE_URL, 'http://localhost:8787'),
@@ -163,5 +174,9 @@ function validate(cfg: Config): Config {
   if (cfg.heartbeatTimeoutSeconds < 5) fail('HEARTBEAT_TIMEOUT_SECONDS must be >= 5');
   if (!Number.isInteger(cfg.port) || cfg.port < 1 || cfg.port > 65535) fail('PORT must be 1-65535');
   if (cfg.akash.minUptime7d > 1) fail('AKASH_MIN_UPTIME_7D is a ratio between 0 and 1');
+  for (const [k, v] of Object.entries({ X402_QUOTE_PRICE_USDG: cfg.x402.quotePriceUsdg, X402_HOLD_PRICE_USDG: cfg.x402.holdPriceUsdg })) {
+    if (!/^\d+(\.\d{1,6})?$/.test(v) || Number(v) <= 0) fail(`${k} must be a positive USDG amount, got "${v}"`);
+  }
+  if (cfg.x402.maxTimeoutSeconds < 30 || cfg.x402.maxTimeoutSeconds > 600) fail('X402_MAX_TIMEOUT_SECONDS must be 30-600');
   return cfg;
 }

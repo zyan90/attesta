@@ -41,7 +41,7 @@ export async function world(cfg: Record<string, unknown> = {}): Promise<World> {
   const clock = new ManualClock();
   const app = createApp({ clock, dbPath: ':memory:', cfg: { bullMode: 'fake', intervalSeconds: 900, ...cfg } as any });
   await app.init();
-  const api = buildApi(app.market, app.fakeBull);
+  const api = buildApi(app.market, app.fakeBull, app.x402, app.x402Chain);
   const server = api.server();
   await new Promise<void>((r) => server.listen(0, r));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;

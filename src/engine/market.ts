@@ -164,12 +164,13 @@ export class Market {
       if (!LOCKED.skus.includes(n.sku)) throw bad('bad_sku', 'only H100 and H200 are listed');
       if (!(Number.isInteger(n.gpus) && n.gpus >= 1 && n.gpus <= LOCKED.maxGpus) || !Array.isArray(n.gpu_uuids) || n.gpu_uuids.length !== n.gpus) throw bad('bad_gpus', 'gpus must be 1-8 and match gpu_uuids');
       if (typeof n.measurement !== 'string' || !n.measurement) throw bad('bad_measurement', 'measurement is required');
-      toRaw(n.price_net_usdg_per_gpu_hour);
+      const price = fromRaw(toRaw(n.price_net_usdg_per_gpu_hour)); // normalized like every other amount
+      if (toRaw(price) <= 0n) throw bad('bad_price', 'price must be above zero');
       const prev = existing?.nodes.find((x) => x.nodeId === n.node_id);
       if (prev?.busyJobId && (prev.measurement !== n.measurement || prev.gpuUuids.join() !== n.gpu_uuids.join())) throw conflict('node_busy', `node ${n.node_id} is running a job; hardware cannot change now`);
       const same = prev && prev.measurement === n.measurement && prev.gpuUuids.join() === n.gpu_uuids.join();
       return {
-        nodeId: n.node_id, sku: n.sku, gpus: n.gpus, gpuUuids: n.gpu_uuids, priceNetPerGpuHour: n.price_net_usdg_per_gpu_hour, available: true, measurement: n.measurement,
+        nodeId: n.node_id, sku: n.sku, gpus: n.gpus, gpuUuids: n.gpu_uuids, priceNetPerGpuHour: price, available: true, measurement: n.measurement,
         // keep live state: a busy node stays busy, and an attestation stays valid only for unchanged hardware
         ...(prev?.busyJobId ? { busyJobId: prev.busyJobId } : {}),
         ...(same && prev?.lastAttestation ? { lastAttestation: prev.lastAttestation } : {}),
@@ -271,8 +272,9 @@ export class Market {
       if (!n) continue;
       if (u.available !== undefined) n.available = u.available;
       if (u.price_net_usdg_per_gpu_hour) {
-        toRaw(u.price_net_usdg_per_gpu_hour);
-        n.priceNetPerGpuHour = u.price_net_usdg_per_gpu_hour;
+        const raw = toRaw(u.price_net_usdg_per_gpu_hour);
+        if (raw <= 0n) throw bad('bad_price', 'price must be above zero');
+        n.priceNetPerGpuHour = fromRaw(raw);
       }
     }
     this.d.store.put(C.providers, p);
@@ -500,7 +502,7 @@ export class Market {
     if (req.action === 'reserve' || req.action === 'launch') {
       if (!req.quote_id) throw bad('quote_required', 'quote_id is required');
       const q = this.getQuote(req.quote_id);
-      if (q.expiresAt < this.now) throw bad('quote_expired', 'quote expired; create a new one');
+      if (this.quoteValidUntil(q, caller.key.wallet) < this.now) throw bad('quote_expired', 'quote expired; create a new one');
       lineItems = q.lineItems;
       maxExposure = toRaw(q.maxExposureUsdg);
       const grossPerHour = toRaw(q.netPerHourUsdg) + toRaw(q.feePerHourUsdg);
@@ -541,7 +543,7 @@ export class Market {
       maxExposureUsdg: fromRaw(maxExposure),
       summary,
       createdAt: this.now,
-      expiresAt: Math.min(this.now + this.d.cfg.previewTtlSeconds * 1000, req.quote_id ? this.getQuote(req.quote_id).expiresAt : Infinity),
+      expiresAt: Math.min(this.now + this.d.cfg.previewTtlSeconds * 1000, req.quote_id ? this.quoteValidUntil(this.getQuote(req.quote_id), caller.key.wallet) : Infinity),
     };
     this.d.store.put(C.previews, p);
     return p;
@@ -593,10 +595,42 @@ export class Market {
     if (n.busyJobId || (n.reservedUntil && n.reservedUntil > this.now && n.reservedFor !== quoteId)) throw conflict('inventory_unavailable', 'node is no longer available');
     n.reservedUntil = this.now + this.d.cfg.reserveTtlSeconds * 1000;
     n.reservedFor = quoteId;
+    n.reservedBy = caller.key.wallet;
     this.d.store.put(C.providers, p);
     this.markPreviewUsed(pv);
     this.recordMutation(caller, 'reserve');
     return { reserve_id: quoteId, quote_id: quoteId, expires_at: new Date(n.reservedUntil).toISOString() };
+  }
+
+  /** A quote stays valid past its 60 s TTL while its node is held for this wallet (reserve or x402 hold). */
+  quoteValidUntil(q: Quote, wallet: string): number {
+    const n = this.d.store.get<Provider>(C.providers, q.providerId)?.nodes.find((x) => x.nodeId === q.nodeId);
+    const held = n && n.reservedFor === q.id && n.reservedUntil && n.reservedUntil > this.now && (!n.reservedBy || sameAddr(n.reservedBy, wallet));
+    return held ? Math.max(q.expiresAt, n.reservedUntil!) : q.expiresAt;
+  }
+
+  /** x402 holds: is this quote's node free to hold right now? Throws 4xx if not (before payment). */
+  checkHoldable(quoteId: string) {
+    const q = this.getQuote(quoteId);
+    if (q.expiresAt < this.now) throw bad('quote_expired', 'quote expired; create a new one');
+    const p = this.d.store.get<Provider>(C.providers, q.providerId);
+    const n = p?.nodes.find((x) => x.nodeId === q.nodeId);
+    if (!p || !n || !p.listed || n.busyJobId || (n.reservedUntil && n.reservedUntil > this.now && n.reservedFor !== quoteId)) throw conflict('inventory_unavailable', 'node is no longer available');
+    return { q, p, n };
+  }
+
+  /** x402 holds: hold a quote's node for the paying wallet (no account needed). */
+  holdForWallet(quoteId: string, wallet: string) {
+    const { q } = this.checkHoldable(quoteId);
+    const until = this.now + this.d.cfg.reserveTtlSeconds * 1000;
+    this.updateProvider(q.providerId, (p) => {
+      const n = p.nodes.find((x) => x.nodeId === q.nodeId)!;
+      n.reservedUntil = until;
+      n.reservedFor = quoteId;
+      n.reservedBy = wallet.toLowerCase();
+    });
+    this.d.store.audit(wallet, 'x402.hold', quoteId, { until });
+    return { reserve_id: quoteId, quote_id: quoteId, held_for: wallet.toLowerCase(), expires_at: new Date(until).toISOString() };
   }
 
   async launch(caller: Caller, req: { preview_id?: string; quote_id?: string; reserve_id?: string; workload?: Workload }) {
@@ -618,6 +652,7 @@ export class Market {
     const n = p?.nodes.find((x) => x.nodeId === q.nodeId);
     if (!p || !n || !p.listed) throw conflict('inventory_unavailable', 'provider is no longer listed');
     if (n.busyJobId || (n.reservedUntil && n.reservedUntil > this.now && n.reservedFor !== quoteId)) throw conflict('inventory_unavailable', 'node is no longer available');
+    if (n.reservedUntil && n.reservedUntil > this.now && n.reservedBy && !sameAddr(n.reservedBy, caller.key.wallet)) throw conflict('inventory_unavailable', 'node is held for another wallet');
     if (!p.bond) throw conflict('inventory_unavailable', 'provider bond missing');
 
     const job: Job = {
@@ -657,6 +692,7 @@ export class Market {
     n.busyJobId = job.id;
     delete n.reservedUntil;
     delete n.reservedFor;
+    delete n.reservedBy;
     this.d.store.put(C.providers, p);
     try {
       const feeTotal = toRaw(q.lineItems.attestaFeeUsdg);

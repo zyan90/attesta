@@ -24,6 +24,7 @@ export interface ProviderNode {
   busyJobId?: string;
   reservedUntil?: number;
   reservedFor?: string; // quote id
+  reservedBy?: string; // wallet the hold belongs to (only it can launch on the hold)
 }
 
 export interface Provider {

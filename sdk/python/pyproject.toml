@@ -1,0 +1,27 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "attesta"
+version = "0.1.0"
+description = "Python SDK for Attesta: attested H100/H200 GPU time paid in USDG on Robinhood Chain"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Proprietary" }
+dependencies = [
+  "httpx>=0.27,<1",
+  "pydantic>=2.6,<3",
+]
+
+[project.optional-dependencies]
+# wallet sign-in and x402 payments (EIP-191 / EIP-712 signing)
+wallet = ["eth-account>=0.13,<0.14"]
+dev = ["eth-account>=0.13,<0.14", "pytest>=8", "pytest-asyncio>=0.23"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/attesta"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]

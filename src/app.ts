@@ -11,6 +11,8 @@ import { DenylistSource } from './trust/screening.ts';
 import { AkashAdapter } from './adapters/akash/adapter.ts';
 import { HttpAkash, type AkashClient } from './adapters/akash/client.ts';
 import { FakeAkash } from './adapters/akash/fake.ts';
+import { Facilitator, FakeChain, HttpChain, type X402Chain } from './x402/facilitator.ts';
+import { X402Routes } from './x402/routes.ts';
 
 export interface App {
   cfg: Config;
@@ -19,17 +21,32 @@ export interface App {
   fakeBull?: FakeBull;
   akash?: AkashAdapter;
   fakeAkash?: FakeAkash;
+  x402?: X402Routes;
+  x402Chain?: FakeChain;
   /** Async startup (supply adapters). Call once before serving. */
   init(): Promise<void>;
   /** One worker pass: supply adapters, then the engine. */
   tick(): Promise<void>;
 }
 
-type CfgOverride = Partial<Omit<Config, 'akash'>> & { akash?: Partial<Config['akash']> };
+/**
+ * Live money logic compares times with the chain (stream starts, payment windows). Refuse to run
+ * with a server clock that disagrees with Robinhood Chain by more than a minute.
+ */
+async function checkClock(rpcUrl: string, clock: Clock) {
+  const { createPublicClient, http } = await import('viem');
+  const b = await createPublicClient({ transport: http(rpcUrl) }).getBlock({ blockTag: 'latest' });
+  const skew = Math.floor(clock.now() / 1000) - Number(b.timestamp);
+  if (Math.abs(skew) > 60) {
+    throw new Error(`server clock is ${skew > 0 ? 'ahead of' : 'behind'} Robinhood Chain by ${Math.abs(skew)} s; sync the system clock (NTP) before running live`);
+  }
+}
+
+type CfgOverride = Partial<Omit<Config, 'akash' | 'x402'>> & { akash?: Partial<Config['akash']>; x402?: Partial<Config['x402']> };
 
 export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: string; log?: (m: string, x?: unknown) => void } = {}): App {
   const base = loadConfig();
-  const cfg: Config = { ...base, ...opts.cfg, akash: { ...base.akash, ...opts.cfg?.akash } } as Config;
+  const cfg: Config = { ...base, ...opts.cfg, akash: { ...base.akash, ...opts.cfg?.akash }, x402: { ...base.x402, ...opts.cfg?.x402 } } as Config;
   const clock = opts.clock ?? systemClock;
   const store = new Store(opts.dbPath ?? cfg.dbPath);
   let bull: BullClient;
@@ -69,14 +86,31 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
     akash = new AkashAdapter(market, client, cfg.akash);
   }
 
+  let x402: X402Routes | undefined;
+  let x402Chain: FakeChain | undefined;
+  if (cfg.x402.mode !== 'off') {
+    let chain: X402Chain;
+    if (cfg.x402.mode === 'http') {
+      if (!isAddress(cfg.treasuryAddress) || /^0x0{30,}/i.test(cfg.treasuryAddress)) throw new Error('TREASURY_ADDRESS must be set to a real wallet when X402_MODE=http (it receives x402 payments)');
+      chain = new HttpChain(cfg.rpcUrl, cfg.x402.facilitatorKey);
+    } else {
+      x402Chain = new FakeChain();
+      chain = x402Chain;
+    }
+    x402 = new X402Routes(market, new Facilitator(chain, clock, store), cfg.x402, cfg.treasuryAddress, cfg.publicBaseUrl);
+  }
+
   return {
     cfg,
     market,
     bull,
+    ...(x402 ? { x402 } : {}),
+    ...(x402Chain ? { x402Chain } : {}),
     ...(fakeBull ? { fakeBull } : {}),
     ...(akash ? { akash } : {}),
     ...(fakeAkash ? { fakeAkash } : {}),
     async init() {
+      if (cfg.bullMode === 'http' || cfg.x402.mode === 'http') await checkClock(cfg.rpcUrl, clock);
       if (!akash) return;
       let bondId: string | null = cfg.akash.bondAgreementId || null;
       if (!bondId && fakeBull) {

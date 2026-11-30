@@ -8,6 +8,10 @@ import type { Preview } from '../domain/types.ts';
 import { requestCountry } from '../trust/screening.ts';
 import { handleMcp } from '../mcp/server.ts';
 import type { FakeBull } from '../settlement/fakeBull.ts';
+import type { X402Routes } from '../x402/routes.ts';
+import type { FakeChain } from '../x402/facilitator.ts';
+import { toRaw } from '../lib/money.ts';
+import { isAddress } from '../lib/util.ts';
 
 interface Ctx {
   req: IncomingMessage;
@@ -24,6 +28,26 @@ interface Route {
   h: Handler;
   idem: boolean;
   status: number;
+  limited: boolean;
+}
+
+/** Fixed-window per-IP limiter for free public endpoints (brief: search is rate-limited). */
+class IpLimiter {
+  perMinute: number;
+  hits = new Map<string, { window: number; n: number }>();
+  constructor(perMinute: number) {
+    this.perMinute = perMinute;
+  }
+  allow(ip: string, now = Date.now()): boolean {
+    const window = Math.floor(now / 60_000);
+    const h = this.hits.get(ip);
+    if (!h || h.window !== window) {
+      this.hits.set(ip, { window, n: 1 });
+      if (this.hits.size > 50_000) for (const [k, v] of this.hits) if (v.window !== window) this.hits.delete(k);
+      return true;
+    }
+    return ++h.n <= this.perMinute;
+  }
 }
 
 export function previewView(p: Preview) {
@@ -40,12 +64,13 @@ export function previewView(p: Preview) {
   };
 }
 
-export function buildApi(m: Market, fakeBull?: FakeBull) {
+export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402Chain?: FakeChain) {
   const routes: Route[] = [];
-  const add = (method: string, path: string, h: Handler, opts: { idem?: boolean; status?: number } = {}) => {
+  const limiter = new IpLimiter(m.d.cfg.freeRequestsPerMinute);
+  const add = (method: string, path: string, h: Handler, opts: { idem?: boolean; status?: number; limited?: boolean } = {}) => {
     const keys: string[] = [];
     const re = new RegExp('^' + path.replace(/:(\w+)/g, (_, k) => (keys.push(k), '([^/]+)')) + '$');
-    routes.push({ method, re, keys, h, idem: !!opts.idem, status: opts.status ?? 200 });
+    routes.push({ method, re, keys, h, idem: !!opts.idem, status: opts.status ?? 200, limited: !!opts.limited });
   };
   const n = (v: string | null) => (v === null ? undefined : Number(v));
   const s = (v: string | null) => (v === null ? undefined : v);
@@ -55,8 +80,8 @@ export function buildApi(m: Market, fakeBull?: FakeBull) {
   add('GET', '/v1/skus', () => ({ skus: m.skus() }));
   add('GET', '/v1/offers', ({ query: q }) => ({
     offers: m.offers({ sku: s(q.get('sku')) as any, gpus: n(q.get('gpus')), region: s(q.get('region')), trust_class: s(q.get('trust_class')) as any, max_usd_per_hour: s(q.get('max_usd_per_hour')), limit: n(q.get('limit')) } as any),
-  }));
-  add('POST', '/v1/quotes', ({ body }) => m.quoteView(m.createQuote(body)), { status: 201 });
+  }), { limited: true });
+  add('POST', '/v1/quotes', ({ body }) => m.quoteView(m.createQuote(body)), { status: 201, limited: true });
   add('GET', '/v1/providers/:id', ({ params }) => m.getProvider(params.id!));
   add('GET', '/v1/receipts/:id', ({ params }) => m.receipt(params.id!));
   add('GET', '/v1/credits/:wallet', ({ params }) => m.credits(params.wallet!));
@@ -106,6 +131,14 @@ export function buildApi(m: Market, fakeBull?: FakeBull) {
       return { agreement_id: fakeBull.sendBond(String(body.ref)) };
     });
   }
+  if (x402Chain) {
+    // X402_MODE=fake: give a wallet test USDG (and its one-time Permit2 approval)
+    add('POST', '/dev/x402/fund', ({ body }) => {
+      if (!isAddress(body?.address)) throw bad('bad_wallet', 'address must be a 0x address');
+      x402Chain.fund(body.address, toRaw(String(body?.amount_usdg ?? '10')), body?.approve_permit2 !== false);
+      return { ok: true };
+    });
+  }
 
   async function handle(req: IncomingMessage, res: ServerResponse) {
     const url = new URL(req.url ?? '/', 'http://local');
@@ -122,6 +155,7 @@ export function buildApi(m: Market, fakeBull?: FakeBull) {
         throw bad('bad_json', 'request body is not valid JSON');
       }
       if (url.pathname === '/mcp') return await handleMcp(m, req, res, body);
+      if (x402 && url.pathname.startsWith('/x402/') && (await x402.handle(req, res, url, body))) return;
       const route = routes.find((r) => r.method === req.method && r.re.test(url.pathname));
       if (!route) {
         const other = routes.some((r) => r.re.test(url.pathname));
@@ -133,6 +167,9 @@ export function buildApi(m: Market, fakeBull?: FakeBull) {
         params = Object.fromEntries(route.keys.map((k, i) => [k, decodeURIComponent(match[i + 1]!)]));
       } catch {
         throw bad('bad_path', 'malformed path');
+      }
+      if (route.limited && !limiter.allow(req.socket.remoteAddress ?? 'unknown')) {
+        return send(429, { error: { code: 'rate_limited', message: `free requests are limited to ${m.d.cfg.freeRequestsPerMinute}/minute${x402 ? '; POST /x402/v1/quotes is pay-per-call and unlimited' : ''}` } });
       }
       const caller = () => ({ key: m.authenticate(bearer(req)), country: requestCountry(req.headers) });
       let idemKey: string | null = null;

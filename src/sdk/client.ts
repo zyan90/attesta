@@ -18,6 +18,18 @@ export class AttestaError extends Error {
   }
 }
 
+/** Anything that can sign EIP-712 typed data for a wallet (a viem account works as-is). */
+export interface X402Signer {
+  address: string;
+  signTypedData(td: any): Promise<string>;
+}
+
+export interface X402Result<T> {
+  data: T;
+  /** Decoded PAYMENT-RESPONSE (settlement) header. */
+  payment: { success: boolean; transaction: string; network: string; payer?: string; errorReason?: string } | null;
+}
+
 export function createClient(opts: ClientOptions) {
   const f = opts.fetch ?? fetch;
   let apiKey = opts.apiKey;
@@ -35,8 +47,47 @@ export function createClient(opts: ClientOptions) {
     const s = p.toString();
     return s ? `?${s}` : '';
   };
+  /**
+   * x402 pay-per-call: POST once, and on 402 sign the Permit2 payment the server asked for
+   * (USDG on Robinhood Chain) and retry with PAYMENT-SIGNATURE. The wallet must have approved
+   * Permit2 for USDG once (a 412 says so). `maxUsdg` refuses to pay more than you expect.
+   */
+  const x402Post = async <T = any>(path: string, body: unknown, signer: X402Signer, maxUsdg = '1'): Promise<X402Result<T>> => {
+    const { createPaymentPayload, serverNowS } = await import('../x402/protocol.ts');
+    const url = opts.baseUrl.replace(/\/$/, '') + path;
+    const init = (extra: Record<string, string> = {}) => ({ method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': 'attesta-sdk/ts/0.1.0', ...extra }, body: JSON.stringify(body) });
+    const first = await f(url, init());
+    if (first.status !== 402) {
+      const j: any = await first.json().catch(() => ({}));
+      if (!first.ok) throw new AttestaError(first.status, j?.error?.code ?? 'http_error', j?.error?.message ?? first.statusText, j?.error?.details);
+      return { data: j as T, payment: null };
+    }
+    const hdr = first.headers.get('payment-required');
+    if (!hdr) throw new AttestaError(402, 'invalid_payment_requirements', '402 without a PAYMENT-REQUIRED header');
+    const required = JSON.parse(Buffer.from(hdr, 'base64').toString('utf8'));
+    const accepted = required.accepts?.find((a: any) => a.scheme === 'exact' && a.extra?.assetTransferMethod === 'permit2');
+    if (!accepted) throw new AttestaError(402, 'invalid_scheme', 'no supported payment option offered');
+    const maxRaw = BigInt(Math.round(Number(maxUsdg) * 1e6));
+    if (BigInt(accepted.amount) > maxRaw) throw new AttestaError(402, 'price_too_high', `server asks ${Number(accepted.amount) / 1e6} USDG, above your max ${maxUsdg}`);
+    // sign against the server's (chain-aligned) clock, not ours
+    const payload = await createPaymentPayload(signer, required, accepted, serverNowS(first.headers.get('date')));
+    const paid = await f(url, init({ 'payment-signature': Buffer.from(JSON.stringify(payload)).toString('base64') }));
+    const j: any = await paid.json().catch(() => ({}));
+    const pr = paid.headers.get('payment-response');
+    const payment = pr ? JSON.parse(Buffer.from(pr, 'base64').toString('utf8')) : null;
+    if (!paid.ok) throw new AttestaError(paid.status, j?.error?.code ?? (paid.status === 402 ? (j?.error ?? 'payment_failed') : 'http_error'), typeof j?.error === 'string' ? j.error : (j?.error?.message ?? paid.statusText), { payment });
+    return { data: j as T, payment };
+  };
+
   return {
     setApiKey: (k: string) => void (apiKey = k),
+    x402: {
+      /** Paid quote (no account, unlimited). */
+      quote: (req: { sku: 'H100' | 'H200'; gpus: number; trust_class: string; hours?: number; cap_usdg?: string }, signer: X402Signer, maxUsdg?: string) => x402Post('/x402/v1/quotes', req, signer, maxUsdg),
+      /** Paid 5-minute hold of a quote's GPUs for the signer's wallet. Launch later with reserve_id. */
+      hold: (quote_id: string, signer: X402Signer, maxUsdg?: string) => x402Post('/x402/v1/holds', { quote_id }, signer, maxUsdg),
+      discovery: () => call('GET', '/x402/discovery/resources'),
+    },
     auth: {
       /** Sign-in with wallet: sign `message` with personal_sign, then call login. */
       challenge: (wallet: string, role: 'buyer' | 'provider' = 'buyer') => call<{ nonce: string; message: string }>('POST', '/v1/auth/challenge', { wallet, role }),
