@@ -66,13 +66,27 @@ API's records (a seat cannot observe heartbeats itself).
   `attesta_sev0_total{kind}` counter, the `onAlert` hook, and Sentry when `SENTRY_DSN` is set.
 - **Metrics**: set `METRICS_TOKEN` and scrape `GET /metrics` with `Authorization: Bearer <token>`:
   `attesta_pause_lag_seconds` (broadcast to mined), `attesta_indexer_lag_seconds` (sampled every 30 s and on
-  every funding check), `attesta_screener_latency_ms` and `attesta_screener_errors_total` (yente),
+  every funding check), `attesta_screener_latency_ms` and `attesta_screener_errors_total` (yente, when configured), `attesta_sanctions_list_age_hours` (OFAC list, -1 = missing),
   `attesta_tick_duration_ms`, `attesta_rate_limited_total`. `/metrics` is off without the token.
 - **Rate limits** for the free endpoints (offers, quotes, MCP catalogue) are counted per client in
   Postgres, so all API instances share one budget per client.
 - **CORS**: `CORS_ORIGINS` lists the exact browser origins (e.g. `https://app.attesta.example`). A wildcard
   is refused in live mode; a request from an origin not on the list gets 403. Servers and agents send no
   `Origin` and are unaffected.
+
+## Sanctions screening
+
+The required screen is Attesta's own copy of every EVM wallet on the US Treasury OFAC SDN list
+(`src/trust/ofac.ts`), stored in Postgres and shared by every process:
+
+- live boot downloads it if the stored copy is missing or a day old, and refuses to start without a fresh one;
+- the worker downloads a new copy every 24 h (a failed download keeps the old copy);
+- a copy older than `SANCTIONS_LIST_MAX_AGE_HOURS` (168) fails every screening closed: no one can pay;
+- `npm run sanctions:update` stores a fresh copy by hand; CI checks daily that the download still parses.
+
+`SANCTIONS_DENYLIST` adds operator addresses on top. yente (`SANCTIONS_YENTE_URL`) is optional; when set it is
+checked as well and fails closed. The list only catches addresses OFAC has published: counsel sign-off is
+still required before mainnet.
 
 ## Storage
 

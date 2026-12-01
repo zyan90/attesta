@@ -207,14 +207,16 @@ const live = (over: Record<string, unknown> = {}) =>
     } as any,
   });
 
-test('BULL_MODE=http refuses to start without SANCTIONS_YENTE_URL', () => {
-  assert.throws(() => live({ sanctionsYenteUrl: '' }), /requires SANCTIONS_YENTE_URL/);
+test('yente is optional: BULL_MODE=http boots without SANCTIONS_YENTE_URL (the OFAC list is the required screen)', () => {
+  const app = live({ sanctionsYenteUrl: '' });
+  assert.equal(app.cfg.sanctionsYenteUrl, '');
+  app.store.close();
 });
 
 test('live boot refuses TRUSTED_EDGE=none and an empty BLOCKED_COUNTRIES', () => {
   assert.throws(() => live({ trustedEdge: 'none' }), /requires TRUSTED_EDGE=cloudflare/);
   assert.throws(() => live({ blockedCountries: [] }), /requires BLOCKED_COUNTRIES/);
-  assert.throws(() => live({ bullMode: 'fake', verifierKeys: [], x402: { mode: 'http', facilitatorSigner: 'env', facilitatorKey: k('31') }, sanctionsYenteUrl: '' }), /X402_MODE=http requires SANCTIONS_YENTE_URL/);
+  assert.throws(() => live({ bullMode: 'fake', verifierKeys: [], x402: { mode: 'http', facilitatorSigner: 'env', facilitatorKey: k('31') }, trustedEdge: 'none' }), /X402_MODE=http requires TRUSTED_EDGE=cloudflare/);
   assert.equal(live().cfg.trustedEdge, 'cloudflare');
 });
 

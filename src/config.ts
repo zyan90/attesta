@@ -3,6 +3,7 @@
 // and can be overridden by env.
 
 import { parseSignerSpec } from './settlement/signerPort.ts';
+import { OFAC_SDN_URL } from './trust/ofac.ts';
 
 /**
  * Deployment network (CHAIN_NETWORK). Mainnet is the product; the testnet exists so the on-chain
@@ -155,6 +156,10 @@ export interface Config {
   sanctionsYenteApiKey: string;
   sanctionsYenteDataset: string;
   sanctionsYenteTimeoutMs: number;
+  /** OFAC SDN list download (src/trust/ofac.ts); required and kept fresh in live modes. */
+  sanctionsListUrl: string;
+  /** A stored OFAC list older than this fails every screening closed (refreshed daily by the worker). */
+  sanctionsListMaxAgeHours: number;
   /** Which edge's country header is trusted: cloudflare (CF-IPCountry from Cloudflare IPs only) or none. */
   trustedEdge: 'cloudflare' | 'none';
   /** Header the hosting platform's proxy sets to the connecting IP (Railway: x-real-ip); empty = TCP peer. */
@@ -252,6 +257,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     sanctionsYenteApiKey: str(env.SANCTIONS_YENTE_API_KEY, ''),
     sanctionsYenteDataset: str(env.SANCTIONS_YENTE_DATASET, 'sanctions'),
     sanctionsYenteTimeoutMs: num(env.SANCTIONS_YENTE_TIMEOUT_MS, 5000),
+    sanctionsListUrl: str(env.SANCTIONS_LIST_URL, OFAC_SDN_URL),
+    sanctionsListMaxAgeHours: num(env.SANCTIONS_LIST_MAX_AGE_HOURS, 168),
     trustedEdge: mode('TRUSTED_EDGE', env.TRUSTED_EDGE, ['cloudflare', 'none'], 'none'),
     edgeClientIpHeader: str(env.EDGE_CLIENT_IP_HEADER, '').toLowerCase(),
     testnetUntrustedEdge: bool(env.TESTNET_LOCAL_UNTRUSTED_EDGE, false),
@@ -275,6 +282,8 @@ function validate(cfg: Config): Config {
     if (!/^\d+(\.\d{1,6})?$/.test(v) || Number(v) <= 0) fail(`${k} must be a positive USDG amount, got "${v}"`);
   }
   if (cfg.x402.maxTimeoutSeconds < 30 || cfg.x402.maxTimeoutSeconds > 600) fail('X402_MAX_TIMEOUT_SECONDS must be 30-600');
+  if (!/^https?:\/\/\S+$/.test(cfg.sanctionsListUrl)) fail('SANCTIONS_LIST_URL must be an http(s) URL');
+  if (!Number.isFinite(cfg.sanctionsListMaxAgeHours) || cfg.sanctionsListMaxAgeHours < 25 || cfg.sanctionsListMaxAgeHours > 720) fail('SANCTIONS_LIST_MAX_AGE_HOURS must be 25-720 (the worker refreshes every 24 h)');
   if (cfg.sanctionsYenteUrl && !/^https?:\/\/[^\s]+$/.test(cfg.sanctionsYenteUrl)) fail('SANCTIONS_YENTE_URL must be an http(s) URL');
   if (!Number.isInteger(cfg.sanctionsYenteTimeoutMs) || cfg.sanctionsYenteTimeoutMs < 500 || cfg.sanctionsYenteTimeoutMs > 30_000) fail('SANCTIONS_YENTE_TIMEOUT_MS must be 500-30000');
   if (cfg.blockedCountries.some((c) => !/^[A-Z]{2}$/.test(c))) fail('BLOCKED_COUNTRIES must be comma-separated ISO 3166-1 alpha-2 codes (e.g. KP,IR,CU,SY)');

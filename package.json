@@ -15,6 +15,7 @@
     "akash:check": "node scripts/akash-check.ts",
     "x402:check": "node scripts/x402-check.ts",
     "preflight": "node scripts/preflight.ts",
+    "sanctions:update": "node scripts/sanctions/update-list.ts --save",
     "migrate:sqlite": "node scripts/migrate-sqlite.ts",
     "indexer:dev": "npm --prefix indexer run dev",
     "indexer:start": "npm --prefix indexer run start",

@@ -73,6 +73,18 @@ jobs:
       - run: npm --prefix indexer run typecheck
       # remaining high advisory: @graphql-tools/utils via Ponder's graphql-yoga; GraphQL is not mounted
       - run: npm audit --prefix indexer --omit=dev --audit-level=critical
+  sanctions-list:
+    # read-only, daily: the OFAC SDN list still downloads and parses (fails if OFAC changes the format)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: OFAC SDN wallet list
+        run: node scripts/sanctions/update-list.ts
   bull-pins:
     # read-only: GET https://www.bull.family/api/v1/trust; fails if LOCKED.bull addresses or sdkSha256
     # differ. No secrets are set or printed in this job.

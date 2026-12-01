@@ -10,6 +10,7 @@ import { readFileSync } from 'node:fs';
 import { createPublicClient, formatEther, http, type Hex } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { LOCKED, NETWORK, loadConfig } from '../src/config.ts';
+import { fetchOfacList } from '../src/trust/ofac.ts';
 import { HttpBull, trustPinDrift } from '../src/settlement/bull.ts';
 import { HttpIndexer } from '../src/settlement/indexer.ts';
 import { HttpAkash } from '../src/adapters/akash/client.ts';
@@ -249,7 +250,15 @@ if (live.akash) {
 // ---------------------------------------------------------------- policy surface
 const liveMoney = live.bull || live.x402;
 const gate = liveMoney ? 'FAIL' : 'WARN';
-if (!cfg.sanctionsYenteUrl) add(gate, 'sanctions screening (yente)', 'SANCTIONS_YENTE_URL missing: live modes refuse to start without OpenSanctions yente');
+// the OFAC SDN wallet list (src/trust/ofac.ts) is the required screen; yente is an optional extra on top
+try {
+  const l = await fetchOfacList({ url: cfg.sanctionsListUrl });
+  const listed = isAddress(cfg.treasuryAddress) && l.addresses.includes(cfg.treasuryAddress.toLowerCase());
+  add(listed ? 'FAIL' : 'PASS', 'sanctions list (OFAC SDN)', listed ? 'the treasury address is on the OFAC SDN list' : `${l.addresses.length} EVM addresses from ${new URL(l.source).host} (sha256 ${l.sha256.slice(0, 12)}…); refreshed daily by the worker, screening fails closed if older than ${cfg.sanctionsListMaxAgeHours} h`);
+} catch (e) {
+  add(gate, 'sanctions list (OFAC SDN)', `download failed (${(e as Error).message.split(String.fromCharCode(10))[0]}): live boot refuses to start without a fresh list`);
+}
+if (!cfg.sanctionsYenteUrl) add('SKIP', 'sanctions screening (yente)', 'not configured (optional: the OFAC list above is the required screen)');
 else {
   // one real screening call (the treasury address) proves the URL, key and response shape work
   try {

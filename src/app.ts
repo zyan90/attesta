@@ -14,6 +14,7 @@ import { isPrivateKey } from './trust/signing.ts';
 import { isVaultSpec, parseSignerSpec, signerFromSpec, type RemoteSigner } from './settlement/signerPort.ts';
 import { DenylistSource, LayeredSource, screenWallet } from './trust/screening.ts';
 import { YenteSource } from './trust/yente.ts';
+import { AnySource, OfacSource, ofacStatus, refreshOfacIfDue, requireFreshOfacList } from './trust/ofac.ts';
 import { AkashAdapter } from './adapters/akash/adapter.ts';
 import { HttpAkash, type AkashClient } from './adapters/akash/client.ts';
 import { FakeAkash } from './adapters/akash/fake.ts';
@@ -107,20 +108,14 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
   if (httpBull && !cfg.indexerUrl) throw new Error('BULL_MODE=http requires INDEXER_URL (the Ponder indexer of the pinned Bull contracts)');
   // money state lives in Postgres: SQLite is for local runs and tests only
   if ((httpBull || httpX402) && !cfg.databaseUrl) throw new Error(`${httpBull ? 'BULL_MODE' : 'X402_MODE'}=http requires DATABASE_URL (Postgres); SQLite is for local runs and tests only`);
-  // compliance gates for live money: real screening, an unspoofable country, an operator geo policy
+  // compliance gates for live money: an unspoofable country and an operator geo policy (wallet screening:
+  // the OFAC SDN list, required fresh at boot and on every check, plus optional yente; see init())
   if (httpBull || httpX402) {
     const m = httpBull ? 'BULL_MODE' : 'X402_MODE';
-    if (!cfg.sanctionsYenteUrl) throw new Error(`${m}=http requires SANCTIONS_YENTE_URL (OpenSanctions yente) for fail-closed wallet screening`);
     if (cfg.trustedEdge !== 'cloudflare' && !cfg.testnetUntrustedEdge) throw new Error(`${m}=http requires TRUSTED_EDGE=cloudflare (country is read only from CF-IPCountry on Cloudflare IPs)`);
     if (!cfg.blockedCountries.length) throw new Error(`${m}=http requires BLOCKED_COUNTRIES (the operator's geo policy, ISO codes)`);
   }
   const obs = opts.obs ?? new Observability({ ...(cfg.sentryDsn ? { sentryDsn: cfg.sentryDsn } : {}), write: () => {} });
-  const sanctions = new LayeredSource(
-    new DenylistSource(cfg.sanctionsDenylist),
-    cfg.sanctionsYenteUrl ? new YenteSource({ url: cfg.sanctionsYenteUrl, apiKey: cfg.sanctionsYenteApiKey, dataset: cfg.sanctionsYenteDataset, timeoutMs: cfg.sanctionsYenteTimeoutMs }) : null,
-    () => clock.now(),
-  );
-
   const executorAddress = execSigner ? execSigner.address : cfg.executorAddress;
   // remote seats whenever configured (always in live mode); in-process seats only for local runs and tests
   const panel: VerifierPanel = cfg.verifierUrls.length
@@ -142,6 +137,18 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
   }
   // an explicit store or dbPath (tests, scripts) wins; otherwise Postgres when configured, else the local SQLite file
   const store: Store = opts.store ? opts.store : opts.dbPath !== undefined ? openStore({ sqlitePath: opts.dbPath }) : openStore({ ...(cfg.databaseUrl ? { databaseUrl: cfg.databaseUrl } : {}), sqlitePath: cfg.dbPath });
+  // wallet screening: SANCTIONS_DENYLIST + the stored OFAC SDN wallet list (hard blocks, required fresh in live
+  // modes: a missing or stale list fails every check closed), then yente when configured (optional)
+  const liveMoney = httpBull || httpX402;
+  const listMaxAgeMs = cfg.sanctionsListMaxAgeHours * 3_600_000;
+  const ofac = new OfacSource(store, { required: liveMoney, maxAgeMs: listMaxAgeMs, now: () => clock.now() });
+  const sanctions = new LayeredSource(
+    new AnySource([new DenylistSource(cfg.sanctionsDenylist), ofac]),
+    cfg.sanctionsYenteUrl ? new YenteSource({ url: cfg.sanctionsYenteUrl, apiKey: cfg.sanctionsYenteApiKey, dataset: cfg.sanctionsYenteDataset, timeoutMs: cfg.sanctionsYenteTimeoutMs }) : null,
+    () => clock.now(),
+  );
+  const listOpts = () => ({ url: cfg.sanctionsListUrl, now: () => clock.now(), maxAgeMs: listMaxAgeMs, log: (m: string) => market.log(m) });
+  let lastListCheck = 0;
   let bull: BullClient;
   let executor: Executor;
   let fakeBull: FakeBull | undefined;
@@ -215,8 +222,10 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
         await checkClock(cfg.rpcUrl, clock);
         // executor recovery (re-send unmined transactions, fill reserved-but-unsigned nonces) runs in the
         // leader worker only (src/worker.ts), never here: the API may sign pauses while the worker runs
+        // the OFAC list must be present and fresh before anything is screened (downloaded now if due)
+        await requireFreshOfacList(store, listOpts());
         // the treasury receives every fee: refuse to serve if it is listed or cannot be screened
-        if (await screenWallet(sanctions, cfg.treasuryAddress, true)) throw new Error('TREASURY_ADDRESS failed sanctions screening, or the screener (SANCTIONS_YENTE_URL) is unreachable');
+        if (await screenWallet(sanctions, cfg.treasuryAddress, true)) throw new Error('TREASURY_ADDRESS failed sanctions screening, or a configured screener (yente) is unreachable');
       }
       if (!akash) return;
       let bondId: string | null = cfg.akash.bondAgreementId || null;
@@ -235,6 +244,14 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
       if (akash) await akash.tick();
       await market.tick();
       obs.observe('attesta_tick_duration_ms', performance.now() - t0);
+      // live modes: keep the OFAC list fresh (checked every 10 min, downloaded once a day)
+      if (liveMoney && Date.now() - lastListCheck > 600_000) {
+        lastListCheck = Date.now();
+        await refreshOfacIfDue(store, listOpts());
+        const st = ofacStatus(store, clock.now(), listMaxAgeMs);
+        obs.gauge('attesta_sanctions_list_age_hours', st.present ? st.ageMs / 3_600_000 : -1);
+        if (!st.fresh) market.log('sanctions: the OFAC list is missing or stale: every screening is failing closed');
+      }
       // indexer lag is sampled every 30 s, not only when someone funds a stream
       if (index instanceof HttpIndexer && Date.now() - lastLagSample > 30_000) {
         lastLagSample = Date.now();

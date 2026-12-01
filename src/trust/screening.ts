@@ -18,18 +18,18 @@ export class DenylistSource implements SanctionsSource {
 }
 
 /**
- * SANCTIONS_DENYLIST is a hard block checked first (it blocks even when yente is down); then the
- * remote source (yente). Remote answers are cached briefly per wallet; errors are never cached.
+ * The hard lists are checked first (SANCTIONS_DENYLIST and the OFAC SDN wallet list, src/trust/ofac.ts):
+ * they block even when yente is down or not configured; then the optional remote source (yente). Remote answers are cached briefly per wallet; errors are never cached.
  */
 export class LayeredSource implements SanctionsSource {
   private cache = new Map<string, { hit: boolean; at: number }>();
-  private deny: DenylistSource;
+  private deny: SanctionsSource;
   private remote: SanctionsSource | null;
   private now: () => number;
   private ttlMs: number;
   /** called after every remote call with its latency and whether it answered */
   onRemoteCall?: (ms: number, ok: boolean) => void;
-  constructor(deny: DenylistSource, remote: SanctionsSource | null, now: () => number = Date.now, ttlMs = 10 * 60_000) {
+  constructor(deny: SanctionsSource, remote: SanctionsSource | null, now: () => number = Date.now, ttlMs = 10 * 60_000) {
     this.deny = deny;
     this.remote = remote;
     this.now = now;
