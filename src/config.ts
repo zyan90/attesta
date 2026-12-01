@@ -123,6 +123,12 @@ export interface Config {
   attestaSeatAddress: string;
   /** Shared bearer token for the private verifier endpoints (defence in depth on the private network). */
   verifierToken: string;
+  /** Optional Sentry DSN for Sev-0 and errors (no-op when empty). */
+  sentryDsn: string;
+  /** Browser origins allowed to call the API (exact scheme://host[:port]); `*` only outside http modes. */
+  corsOrigins: string[];
+  /** Bearer token for GET /metrics; the endpoint is off when empty. */
+  metricsToken: string;
   executorAddress: string;
   treasuryAddress: string;
   // pending defaults
@@ -211,6 +217,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     verifierUrls: list(env.VERIFIER_URLS),
     attestaSeatAddress: str(env.ATTESTA_SEAT_ADDRESS, ''),
     verifierToken: str(env.VERIFIER_TOKEN, ''),
+    sentryDsn: str(env.SENTRY_DSN, ''),
+    corsOrigins: list(env.CORS_ORIGINS).map((o) => o.replace(/\/$/, '')),
+    metricsToken: str(env.METRICS_TOKEN, ''),
     executorAddress: str(env.EXECUTOR_ADDRESS, '0x000000000000000000000000000000000000E1EC'),
     treasuryAddress: str(env.TREASURY_ADDRESS, '0x000000000000000000000000000000000000A77E'),
     intervalSeconds: num(env.INTERVAL_SECONDS, 15 * 60),
@@ -267,6 +276,9 @@ function validate(cfg: Config): Config {
   if (!Number.isFinite(cfg.indexerMaxLagSeconds) || cfg.indexerMaxLagSeconds < 1 || cfg.indexerMaxLagSeconds > 3600) fail('INDEXER_MAX_LAG_SECONDS must be 1-3600');
   // key formats only; which keys a mode requires is enforced at boot (app.ts). Never echo key values.
   const key = /^0x[0-9a-fA-F]{64}$/;
+  if (cfg.corsOrigins.some((o) => o !== '*' && !/^https?:\/\/[A-Za-z0-9.-]+(:\d{1,5})?$/.test(o))) fail('CORS_ORIGINS must be exact origins like https://app.example.com (no paths), comma-separated');
+  if (cfg.sentryDsn && !/^https:\/\/[^@\s]+@[^/\s]+\/\d+$/.test(cfg.sentryDsn)) fail('SENTRY_DSN must look like https://<key>@<host>/<projectId>');
+  if (cfg.metricsToken && cfg.metricsToken.length < 16) fail('METRICS_TOKEN must be at least 16 characters');
   if (cfg.verifierUrls.some((u) => !/^https?:\/\/\S+$/.test(u))) fail('VERIFIER_URLS must be comma-separated http(s) URLs');
   if (cfg.attestaSeatAddress && !/^0x[0-9a-fA-F]{40}$/.test(cfg.attestaSeatAddress)) fail('ATTESTA_SEAT_ADDRESS must be a 0x address');
   if (cfg.verifierKeys.some((k) => !key.test(k))) fail('VERIFIER_KEYS must be comma-separated 0x private keys (64 hex characters each)');

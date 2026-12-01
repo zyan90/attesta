@@ -34,6 +34,10 @@ export interface Store {
   /** Read the audit log, oldest first. */
   auditLog(filter?: { action?: string | string[]; subject?: string }): AuditRow[];
   tx<T>(fn: () => T): T;
+  /** Count one hit for `key` in time window `win` and return the window's total (atomic, all instances). */
+  hit(key: string, win: number): number;
+  /** Drop counters of windows older than `beforeWin`. */
+  pruneHits(beforeWin: number): void;
   /** Cross-instance lock (Postgres advisory lock). Non-blocking: false while another instance holds it. */
   tryLock(key: string): boolean;
   unlock(key: string): void;
@@ -51,6 +55,7 @@ export class SqliteStore implements Store {
         coll TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, updated INTEGER NOT NULL,
         PRIMARY KEY (coll, id));
       CREATE INDEX IF NOT EXISTS docs_updated_idx ON docs (updated);
+      CREATE TABLE IF NOT EXISTS rate_hits (key TEXT NOT NULL, win INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (key, win));
       CREATE TABLE IF NOT EXISTS audit (
         seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, actor TEXT NOT NULL,
         action TEXT NOT NULL, subject TEXT, payload TEXT);
@@ -122,6 +127,14 @@ export class SqliteStore implements Store {
       this.db.exec('ROLLBACK');
       throw e;
     }
+  }
+
+  hit(key: string, win: number): number {
+    const r = this.db.prepare('INSERT INTO rate_hits (key, win, n) VALUES (?, ?, 1) ON CONFLICT(key, win) DO UPDATE SET n = n + 1 RETURNING n').get(key, win) as { n: number };
+    return Number(r.n);
+  }
+  pruneHits(beforeWin: number): void {
+    this.db.prepare('DELETE FROM rate_hits WHERE win < ?').run(beforeWin);
   }
 
   // a SQLite file belongs to one process: the in-process lock in Market is the whole story

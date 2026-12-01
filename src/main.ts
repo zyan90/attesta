@@ -7,6 +7,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createApp, type App } from './app.ts';
 import { buildApi } from './api/server.ts';
+import { Observability } from './lib/observability.ts';
 import { startWorker } from './worker.ts';
 import { LOCKED, loadConfig } from './config.ts';
 
@@ -17,7 +18,9 @@ export { TICK_MS } from './worker.ts';
 export const SHUTDOWN_TICK_CAP_MS = 10_000;
 
 type Log = (m: string, x?: unknown) => void;
-const defaultLog: Log = (m, x) => console.log(`[${new Date().toISOString()}] ${m}`, x ?? '');
+// structured JSON lines (UTC, scrubbed of secrets); Railway and log alerts parse them as-is
+const stdoutObs = new Observability({ service: 'attesta-api' });
+const defaultLog: Log = (m, x) => stdoutObs.log('info', m, x === undefined ? {} : { detail: x });
 
 /**
  * SQLite lives on a volume (Railway: /app/data); create its directory on first boot and fail fast
@@ -80,10 +83,14 @@ export async function startRuntime(app: App, opts: { port: number; host?: string
 }
 
 export async function main(log: Log = defaultLog) {
-  const boot = loadConfig();
+  const cfg0 = loadConfig();
+  // one observability instance: JSON logs to stdout, metrics on GET /metrics (METRICS_TOKEN), Sentry (SENTRY_DSN)
+  const obs = new Observability({ service: 'attesta-api', ...(cfg0.sentryDsn ? { sentryDsn: cfg0.sentryDsn } : {}) });
+  const boot = cfg0;
   if (!boot.databaseUrl) ensureDbDir(boot.dbPath);
   // Sev-0 alerts go to the log with a fixed prefix so a Railway log alert can match on it
-  const app = createApp({ log, onAlert: (a) => log(`[ALERT ${a.severity.toUpperCase()}] ${a.kind} job=${a.job_id} stream=${a.stream_id}: ${a.message}`) });
+  // Sev-0 is logged as {level:error, sev0:true}, counted (attesta_sev0_total) and sent to Sentry by obs
+  const app = createApp({ log: (m, x) => obs.log('info', m, x === undefined ? {} : { detail: x }), obs });
   await app.init();
   const rt = await startRuntime(app, { port: app.cfg.port, log });
   log(`attesta listening on ${rt.host}:${rt.port} (chain ${LOCKED.chainId}, bull=${app.cfg.bullMode}, akash=${app.cfg.akash.mode}, x402=${app.cfg.x402.mode}, interval=${app.cfg.intervalSeconds}s, executor=${app.market.d.executor.address})`);

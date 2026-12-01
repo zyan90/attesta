@@ -23,6 +23,8 @@ type Op =
   | { op: 'auditLog'; actions: string[] | null; subject: string | null }
   | { op: 'begin' | 'commit' | 'rollback' }
   | { op: 'tryLock' | 'unlock'; key: string }
+  | { op: 'hit'; key: string; win: number }
+  | { op: 'pruneHits'; win: number }
   | { op: 'close'; dropSchema: boolean };
 
 export interface PostgresStoreOptions {
@@ -129,6 +131,13 @@ export class PostgresStore implements Store {
     }
   }
 
+  hit(key: string, win: number): number {
+    return this.call<number>({ op: 'hit', key, win });
+  }
+  pruneHits(beforeWin: number): void {
+    this.call({ op: 'pruneHits', win: beforeWin });
+  }
+
   tryLock(key: string): boolean {
     return this.call<boolean>({ op: 'tryLock', key });
   }
@@ -179,6 +188,7 @@ async function runWorker() {
           seq BIGSERIAL PRIMARY KEY, at BIGINT NOT NULL, actor TEXT NOT NULL,
           action TEXT NOT NULL, subject TEXT, payload TEXT)`);
         await q('CREATE INDEX IF NOT EXISTS audit_action_idx ON audit (action)');
+        await q('CREATE TABLE IF NOT EXISTS rate_hits (key TEXT NOT NULL, win BIGINT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (key, win))');
         return null;
       case 'get': {
         const r = await q('SELECT body FROM docs WHERE coll = $1 AND id = $2', [m.coll, m.id]);
@@ -228,6 +238,13 @@ async function runWorker() {
         return null;
       case 'rollback':
         await q('ROLLBACK');
+        return null;
+      case 'hit': {
+        const r = await q('INSERT INTO rate_hits (key, win, n) VALUES ($1, $2, 1) ON CONFLICT (key, win) DO UPDATE SET n = rate_hits.n + 1 RETURNING n', [m.key, m.win]);
+        return Number(r.rows[0].n);
+      }
+      case 'pruneHits':
+        await q('DELETE FROM rate_hits WHERE win < $1', [m.win]);
         return null;
       case 'tryLock': {
         const r = await q('SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS ok', [m.key]);

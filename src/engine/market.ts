@@ -22,6 +22,7 @@ import { verifyFundedStream, type BullClient, type BullStream } from '../settlem
 import type { Executor } from '../settlement/executor.ts';
 import { asBullStream, type StreamIndex } from '../settlement/indexer.ts';
 import type { TxOutcome } from '../settlement/confirmer.ts';
+import type { Observability } from '../lib/observability.ts';
 import { checkAttestation, type AttestationReport } from '../trust/attestation.ts';
 import { meterHash } from '../trust/metering.ts';
 import { PANEL_DISCLOSURE, type VerifierPanel } from '../trust/panel.ts';
@@ -49,6 +50,8 @@ export interface Deps {
   log?: (msg: string, extra?: unknown) => void;
   /** Operator paging hook (Sev-0: a stream that should be paused may still be vesting). */
   onAlert?: (a: Alert) => void;
+  /** Metrics, structured logs and Sentry (no-op recorder when not wired). */
+  obs?: Observability;
 }
 
 export interface Alert {
@@ -86,6 +89,7 @@ export class Market {
     const full: Alert = { severity: 'sev0', ...a, at_utc: new Date(this.now).toISOString() };
     this.log(`SEV0 ${a.kind} for stream ${a.stream_id} on ${a.job_id}: ${a.message}`);
     this.d.store.audit('executor', 'alert.sev0', a.job_id, full);
+    this.d.obs?.sev0(a.kind, a.message, { job_id: a.job_id, stream_id: a.stream_id });
     try {
       this.d.onAlert?.(full);
     } catch (e) {
@@ -102,6 +106,7 @@ export class Market {
       const s = job.streams.find((x) => x.streamId === o.streamId);
       if (!s) return;
       if (o.ok) {
+        this.d.obs?.observe('attesta_pause_lag_seconds', (o.at - o.sentAt) / 1000);
         this.d.store.audit('executor', o.late ? 'stream.pause_confirmed_late' : 'stream.pause_confirmed', job.id, { stream: o.streamId, tx: o.hash, nonce: o.nonce });
         if (o.late) this.log(`pause for stream ${o.streamId} on ${job.id} was mined late (${o.hash})`);
         if (s.status === 'active') s.status = 'paused';
@@ -892,6 +897,7 @@ export class Market {
       } catch {
         lag = Number.POSITIVE_INFINITY;
       }
+      this.d.obs?.gauge('attesta_indexer_lag_seconds', Number.isFinite(lag) ? lag : -1);
       if (lag > this.d.cfg.indexerMaxLagSeconds) throw new AppError(503, 'indexer_lagging', `the stream index is ${Number.isFinite(lag) ? `${Math.round(lag)} s` : 'too far'} behind the chain (max ${this.d.cfg.indexerMaxLagSeconds} s); retry shortly`);
       const indexed = await this.d.index.stream(body.stream_id);
       if (!indexed) throw bad('stream_not_found', `no stream ${body.stream_id} on the pinned Bull Streams contract (${LOCKED.bull.stream}) yet; retry once the transaction is mined`);
@@ -1108,6 +1114,7 @@ export class Market {
     const day = 86_400_000;
     for (const q of this.d.store.list<Quote>(C.quotes, (x) => x.expiresAt < this.now - day)) this.d.store.delete(C.quotes, q.id);
     for (const m of this.d.store.list<{ id: string; at: number }>(C.mutations, (x) => x.at < this.now - day)) this.d.store.delete(C.mutations, m.id);
+    this.d.store.pruneHits(Math.floor(this.now / 60_000) - 2); // free-tier rate-limit windows
   }
 
   tickJob(id: string) {

@@ -57,6 +57,22 @@ meter, or the liveness timestamps). The seat re-runs the checks itself with its 
 own verdict. It never just countersigns the API's conclusion. For liveness, the timestamps come from the
 API's records (a seat cannot observe heartbeats itself).
 
+## Monitoring
+
+- **Logs** are JSON lines (`at_utc`, `level`, `service`, `msg`, fields), scrubbed of keys, tokens and
+  database passwords. A Railway log alert on `"sev0":true` pages on every Sev-0.
+- **Sev-0** (a pause not mined within 15 s, or not broadcast at all): error log line, the
+  `attesta_sev0_total{kind}` counter, the `onAlert` hook, and Sentry when `SENTRY_DSN` is set.
+- **Metrics**: set `METRICS_TOKEN` and scrape `GET /metrics` with `Authorization: Bearer <token>`:
+  `attesta_pause_lag_seconds` (broadcast to mined), `attesta_indexer_lag_seconds` (sampled every 30 s and on
+  every funding check), `attesta_screener_latency_ms` and `attesta_screener_errors_total` (yente),
+  `attesta_tick_duration_ms`, `attesta_rate_limited_total`. `/metrics` is off without the token.
+- **Rate limits** for the free endpoints (offers, quotes, MCP catalogue) are counted per client in
+  Postgres, so all API instances share one budget per client.
+- **CORS**: `CORS_ORIGINS` lists the exact browser origins (e.g. `https://app.attesta.example`). A wildcard
+  is refused in live mode; a request from an origin not on the list gets 403. Servers and agents send no
+  `Origin` and are unaffected.
+
 ## Storage
 
 `DATABASE_URL` = `${{Postgres.DATABASE_URL}}`. The `/app/data` volume (SQLite) is deprecated. Copy it once:

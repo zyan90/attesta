@@ -43,6 +43,9 @@ export interface TxOutcome {
   reason?: string;
   /** true when no further outcome will follow for this transaction */
   final: boolean;
+  /** when the first copy was broadcast and when this outcome was observed (epoch ms) */
+  sentAt: number;
+  at: number;
 }
 
 export interface ConfirmerDeps {
@@ -131,18 +134,18 @@ export class Confirmer {
         this.pending.delete(t.streamId);
         this.d.ledger(t.from).mark(t.nonce, 'mined');
         const ok = mined.r.status === 'success';
-        this.emit({ kind: t.kind, streamId: t.streamId, nonce: t.nonce, ok, late: t.deadlineMissed, hash: mined.hash, final: true, ...(ok ? {} : { reason: `${t.kind} ${mined.hash} reverted on chain` }) });
+        this.emit({ kind: t.kind, streamId: t.streamId, nonce: t.nonce, ok, late: t.deadlineMissed, hash: mined.hash, final: true, sentAt: t.firstSentAt, at: this.d.now(), ...(ok ? {} : { reason: `${t.kind} ${mined.hash} reverted on chain` }) });
         continue;
       }
       const now = this.d.now();
       // 2. deadline: report once, keep watching
       if (!t.deadlineMissed && now - t.firstSentAt >= deadline) {
         t.deadlineMissed = true;
-        this.emit({ kind: t.kind, streamId: t.streamId, nonce: t.nonce, ok: false, late: false, final: false, reason: `${t.kind} not mined within ${Math.round(deadline / 1000)} s (${t.hashes.length} broadcast${t.hashes.length > 1 ? 's' : ''} at nonce ${t.nonce})` });
+        this.emit({ kind: t.kind, streamId: t.streamId, nonce: t.nonce, ok: false, late: false, final: false, sentAt: t.firstSentAt, at: now, reason: `${t.kind} not mined within ${Math.round(deadline / 1000)} s (${t.hashes.length} broadcast${t.hashes.length > 1 ? 's' : ''} at nonce ${t.nonce})` });
       }
       if (now - t.firstSentAt >= giveUp) {
         this.pending.delete(t.streamId);
-        this.emit({ kind: t.kind, streamId: t.streamId, nonce: t.nonce, ok: false, late: false, final: true, reason: `${t.kind} abandoned after ${Math.round(giveUp / 1000)} s without a receipt` });
+        this.emit({ kind: t.kind, streamId: t.streamId, nonce: t.nonce, ok: false, late: false, final: true, sentAt: t.firstSentAt, at: now, reason: `${t.kind} abandoned after ${Math.round(giveUp / 1000)} s without a receipt` });
         continue;
       }
       // 3. stuck: replace at the same nonce with higher fees

@@ -27,6 +27,8 @@ export class LayeredSource implements SanctionsSource {
   private remote: SanctionsSource | null;
   private now: () => number;
   private ttlMs: number;
+  /** called after every remote call with its latency and whether it answered */
+  onRemoteCall?: (ms: number, ok: boolean) => void;
   constructor(deny: DenylistSource, remote: SanctionsSource | null, now: () => number = Date.now, ttlMs = 10 * 60_000) {
     this.deny = deny;
     this.remote = remote;
@@ -39,7 +41,15 @@ export class LayeredSource implements SanctionsSource {
     const k = wallet.toLowerCase();
     const c = this.cache.get(k);
     if (c && this.now() - c.at < this.ttlMs) return c.hit;
-    const hit = await this.remote.isSanctioned(wallet);
+    const t0 = performance.now();
+    let hit: boolean;
+    try {
+      hit = await this.remote.isSanctioned(wallet);
+    } catch (e) {
+      this.onRemoteCall?.(performance.now() - t0, false);
+      throw e;
+    }
+    this.onRemoteCall?.(performance.now() - t0, true);
     this.cache.set(k, { hit, at: this.now() });
     return hit;
   }

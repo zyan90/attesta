@@ -1,6 +1,7 @@
 // Wires config, store, Bull, executor, panel, screening and supply adapters into one Market.
 import { LOCKED, NETWORK, loadConfig, type Config } from './config.ts';
 import { openStore, type Store } from './lib/store.ts';
+import { Observability } from './lib/observability.ts';
 import { FakeIndexer, HttpIndexer, type StreamIndex } from './settlement/indexer.ts';
 import { isAddress, sameAddr, systemClock, type Clock } from './lib/util.ts';
 import { Market, type Alert } from './engine/market.ts';
@@ -34,6 +35,8 @@ export interface App {
   tick(): Promise<void>;
   /** Fake mode: the stream index mirrors FakeBull; tests override single streams and the lag. */
   fakeIndex?: FakeIndexer;
+  /** Metrics, structured logs, Sentry. */
+  obs: Observability;
   /** The 2-of-3 verifier panel (remote services in live mode). */
   panel: VerifierPanel;
   /** The document store (Postgres or SQLite); closed by the runtime on shutdown. */
@@ -72,7 +75,7 @@ function liveSigner(mode: string, name: string, spec: string, envKey: string, ke
 
 type CfgOverride = Partial<Omit<Config, 'akash' | 'x402'>> & { akash?: Partial<Config['akash']>; x402?: Partial<Config['x402']> };
 
-export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: string; store?: Store; log?: (m: string, x?: unknown) => void; onAlert?: (a: Alert) => void } = {}): App {
+export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: string; store?: Store; log?: (m: string, x?: unknown) => void; onAlert?: (a: Alert) => void; obs?: Observability } = {}): App {
   const base = loadConfig();
   const cfg: Config = { ...base, ...opts.cfg, akash: { ...base.akash, ...opts.cfg?.akash }, x402: { ...base.x402, ...opts.cfg?.x402 } } as Config;
   const clock = opts.clock ?? systemClock;
@@ -98,6 +101,8 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
   if ((httpBull || httpX402) && zeroAddr(cfg.treasuryAddress)) throw new Error(`TREASURY_ADDRESS must be a real, non-zero wallet when ${httpBull ? 'BULL_MODE' : 'X402_MODE'}=http`);
   if (cfg.akash.mode === 'http' && !isPrivateKey(cfg.akash.agentKey)) throw new Error('AKASH_MODE=http requires AKASH_AGENT_KEY (signs Akash lease attestations and meters)');
   if (cfg.bullPartnerRef && !isAddress(cfg.bullPartnerRef)) throw new Error('BULL_PARTNER_REF must be a 0x address');
+  // browsers: an explicit allowlist in live modes, never a wildcard
+  if ((httpBull || httpX402) && cfg.corsOrigins.includes('*')) throw new Error(`CORS_ORIGINS=* is not allowed with ${httpBull ? 'BULL_MODE' : 'X402_MODE'}=http: list the exact browser origins`);
   // stream funding is confirmed from the chain index, never from Bull's HTTP view
   if (httpBull && !cfg.indexerUrl) throw new Error('BULL_MODE=http requires INDEXER_URL (the Ponder indexer of the pinned Bull contracts)');
   // money state lives in Postgres: SQLite is for local runs and tests only
@@ -109,6 +114,7 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
     if (cfg.trustedEdge !== 'cloudflare') throw new Error(`${m}=http requires TRUSTED_EDGE=cloudflare (country is read only from CF-IPCountry on Cloudflare IPs)`);
     if (!cfg.blockedCountries.length) throw new Error(`${m}=http requires BLOCKED_COUNTRIES (the operator's geo policy, ISO codes)`);
   }
+  const obs = opts.obs ?? new Observability({ ...(cfg.sentryDsn ? { sentryDsn: cfg.sentryDsn } : {}), write: () => {} });
   const sanctions = new LayeredSource(
     new DenylistSource(cfg.sanctionsDenylist),
     cfg.sanctionsYenteUrl ? new YenteSource({ url: cfg.sanctionsYenteUrl, apiKey: cfg.sanctionsYenteApiKey, dataset: cfg.sanctionsYenteDataset, timeoutMs: cfg.sanctionsYenteTimeoutMs }) : null,
@@ -148,8 +154,13 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
     bull = fakeBull;
     executor = new FakeExecutor(fakeBull, cfg.executorAddress);
   }
+  let lastLagSample = 0;
   const index: StreamIndex = httpBull ? new HttpIndexer(cfg.indexerUrl, cfg.rpcUrl) : new FakeIndexer(fakeBull ?? null);
-  const market = new Market({ cfg, store, clock, bull, executor, panel, sanctions, index, ...(opts.log ? { log: opts.log } : {}), ...(opts.onAlert ? { onAlert: opts.onAlert } : {}) });
+  sanctions.onRemoteCall = (ms, ok) => {
+    obs.observe('attesta_screener_latency_ms', ms);
+    if (!ok) obs.inc('attesta_screener_errors_total');
+  };
+  const market = new Market({ cfg, store, clock, bull, executor, panel, sanctions, index, obs, ...(opts.log ? { log: opts.log } : {}), ...(opts.onAlert ? { onAlert: opts.onAlert } : {}) });
 
   let akash: AkashAdapter | undefined;
   let fakeAkash: FakeAkash | undefined;
@@ -185,6 +196,7 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
 
   return {
     cfg,
+    obs,
     panel,
     store,
     market,
@@ -218,9 +230,17 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
       await akash.init(bondId);
     },
     async tick() {
+      const t0 = performance.now();
       // adapters first: refresh lease liveness and inventory before the engine judges staleness
       if (akash) await akash.tick();
       await market.tick();
+      obs.observe('attesta_tick_duration_ms', performance.now() - t0);
+      // indexer lag is sampled every 30 s, not only when someone funds a stream
+      if (index instanceof HttpIndexer && Date.now() - lastLagSample > 30_000) {
+        lastLagSample = Date.now();
+        const lag = await index.lagSeconds().catch(() => Number.POSITIVE_INFINITY);
+        obs.gauge('attesta_indexer_lag_seconds', Number.isFinite(lag) ? lag : -1);
+      }
     },
   };
 }

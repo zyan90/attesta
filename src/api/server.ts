@@ -33,23 +33,27 @@ interface Route {
   limited: boolean;
 }
 
-/** Fixed-window per-IP limiter for free public endpoints (brief: search is rate-limited). */
-class IpLimiter {
-  perMinute: number;
-  hits = new Map<string, { window: number; n: number }>();
-  constructor(perMinute: number) {
-    this.perMinute = perMinute;
+/**
+ * Fixed-window per-client limiter for the free public endpoints, counted in the database so every API
+ * instance shares one budget per client (Postgres in production; no Redis needed for this).
+ */
+class StoreLimiter {
+  m: Market;
+  constructor(m: Market) {
+    this.m = m;
   }
-  allow(ip: string, now = Date.now()): boolean {
-    const window = Math.floor(now / 60_000);
-    const h = this.hits.get(ip);
-    if (!h || h.window !== window) {
-      this.hits.set(ip, { window, n: 1 });
-      if (this.hits.size > 50_000) for (const [k, v] of this.hits) if (v.window !== window) this.hits.delete(k);
-      return true;
-    }
-    return ++h.n <= this.perMinute;
+  allow(ip: string): boolean {
+    const ok = this.m.d.store.hit(`ip:${ip}`, Math.floor(this.m.now / 60_000)) <= this.m.d.cfg.freeRequestsPerMinute;
+    if (!ok) this.m.d.obs?.inc('attesta_rate_limited_total');
+    return ok;
   }
+}
+
+/** Browser CORS: an exact-origin allowlist (CORS_ORIGINS); `*` only outside live modes (refused at boot). */
+const CORS_ALLOW_HEADERS = 'authorization, content-type, idempotency-key, payment-signature, x-api-key';
+const CORS_EXPOSE_HEADERS = 'PAYMENT-REQUIRED, PAYMENT-RESPONSE, Date';
+export function corsAllowed(origin: string, allow: string[]): boolean {
+  return allow.includes('*') || allow.includes(origin.replace(/\/$/, ''));
 }
 
 export function previewView(p: Preview) {
@@ -68,7 +72,7 @@ export function previewView(p: Preview) {
 
 export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402Chain?: FakeChain) {
   const routes: Route[] = [];
-  const limiter = new IpLimiter(m.d.cfg.freeRequestsPerMinute);
+  const limiter = new StoreLimiter(m);
   const add = (method: string, path: string, h: Handler, opts: { idem?: boolean; status?: number; limited?: boolean } = {}) => {
     const keys: string[] = [];
     const re = new RegExp('^' + path.replace(/:(\w+)/g, (_, k) => (keys.push(k), '([^/]+)')) + '$');
@@ -161,6 +165,28 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
       res.end(JSON.stringify(payload, (_k, v) => (typeof v === 'bigint' ? v.toString() : v)));
     };
     try {
+      // CORS: requests without an Origin (servers, agents, curl) are not affected; a browser origin
+      // must be on the allowlist, and a disallowed one is refused outright
+      const origin = req.headers.origin;
+      if (typeof origin === 'string') {
+        if (!corsAllowed(origin, m.d.cfg.corsOrigins)) {
+          if (req.method === 'OPTIONS') return void res.writeHead(403, { vary: 'Origin' }).end();
+          return send(403, { error: { code: 'cors_denied', message: `origin ${origin.slice(0, 100)} is not allowed` } });
+        }
+        res.setHeader('access-control-allow-origin', origin);
+        res.setHeader('vary', 'Origin');
+        res.setHeader('access-control-expose-headers', CORS_EXPOSE_HEADERS);
+        if (req.method === 'OPTIONS') {
+          return void res.writeHead(204, { 'access-control-allow-methods': 'GET, POST, OPTIONS', 'access-control-allow-headers': CORS_ALLOW_HEADERS, 'access-control-max-age': '600' }).end();
+        }
+      }
+      // metrics for the operator: off unless METRICS_TOKEN is set, then bearer-protected
+      if (req.method === 'GET' && url.pathname === '/metrics') {
+        const want = m.d.cfg.metricsToken;
+        if (!want || bearer(req) !== want || !m.d.obs) return send(404, { error: { code: 'not_found', message: 'GET /metrics' } });
+        res.writeHead(200, { 'content-type': 'text/plain; version=0.0.4', 'cache-control': 'no-store' });
+        return void res.end(m.d.obs.metricsText());
+      }
       const raw = await readBody(req);
       let body: any;
       try {
@@ -219,6 +245,7 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
     } catch (e) {
       if (e instanceof AppError) return send(e.status, { error: { code: e.code, message: e.message, ...(e.details ? { details: e.details } : {}) } });
       m.log(`unhandled: ${(e as Error).stack}`);
+      void m.d.obs?.capture({ level: 'error', message: `unhandled ${req.method} ${url.pathname}: ${(e as Error).message}`, extra: { stack: (e as Error).stack } });
       return send(500, { error: { code: 'internal', message: 'internal error' } });
     }
   }
