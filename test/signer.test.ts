@@ -9,9 +9,10 @@ import { LOCKED, loadConfig } from '../src/config.ts';
 import { streamCalldata } from '../src/settlement/bull.ts';
 import { memoryStore } from '../src/lib/store.ts';
 import { ChainExecutor } from '../src/settlement/executor.ts';
-import { EnvHexSigner, KmsSigner, TurnkeySigner, parseSignerSpec, restrictSigner, type RemoteSigner, type TxRequest } from '../src/settlement/signerPort.ts';
+import { EnvHexSigner, parseSignerSpec, restrictSigner, type RemoteSigner, type TxRequest } from '../src/settlement/signerPort.ts';
 import { X402 } from '../src/x402/protocol.ts';
 import { signerFromKey } from '../src/trust/signing.ts';
+import { VAULT_CFG, turnkey } from './vaultkeys.ts';
 import { FakeRpc } from './fakeRpc.ts';
 import { world, launch } from './helpers.ts';
 
@@ -83,7 +84,8 @@ const live = (over: Record<string, unknown> = {}) =>
     dbPath: ':memory:',
     cfg: {
       bullMode: 'http',
-      executorSigner: 'env',
+      executorSigner: turnkey(addr(NEW_KEY)),
+      ...VAULT_CFG,
       databaseUrl: 'postgres://unused@localhost/x',
       indexerUrl: 'http://indexer.unused:42069',
       executorPrivateKey: NEW_KEY,
@@ -108,29 +110,31 @@ const secretsAbsent = (re: RegExp) => (e: unknown) => {
 
 test('http without a signer setting refuses to start', () => {
   assert.throws(() => live({ executorSigner: '' }), secretsAbsent(/BULL_MODE=http requires EXECUTOR_SIGNER/));
-  assert.throws(() => live({ executorPrivateKey: '' }), secretsAbsent(/EXECUTOR_SIGNER=env requires EXECUTOR_PRIVATE_KEY/));
+  assert.throws(() => live({ executorSigner: 'env' }), secretsAbsent(/EXECUTOR_SIGNER=env keeps the key in process memory and is refused with BULL_MODE=http/));
   assert.throws(() => live({ bullMode: 'fake', verifierKeys: [], x402: { mode: 'http', facilitatorKey: k('31') } }), secretsAbsent(/X402_MODE=http requires X402_FACILITATOR_SIGNER/));
-  assert.ok(live(), 'env is accepted as the declared interim');
+  assert.ok(live(), 'a Turnkey signer boots without touching the network');
 });
 
-test('vault signers are config-shaped stubs: they parse, refuse the boot, and refuse to sign', async () => {
+test('vault signer settings: turnkey:<org>:<account> and aws-kms:<key>:<address> parse and boot; env is refused live', () => {
   const a = addr(k('71'));
-  assert.deepEqual(parseSignerSpec('EXECUTOR_SIGNER', `turnkey:org-123@${a}`), { kind: 'turnkey', ref: 'org-123', address: a });
-  assert.deepEqual(parseSignerSpec('EXECUTOR_SIGNER', `aws-kms:arn:aws:kms:us-east-1:1:key/abc@${a}`), { kind: 'aws-kms', ref: 'arn:aws:kms:us-east-1:1:key/abc', address: a });
-  assert.throws(() => parseSignerSpec('EXECUTOR_SIGNER', 'vault:x'), /EXECUTOR_SIGNER must be env, turnkey/);
+  assert.deepEqual(parseSignerSpec('EXECUTOR_SIGNER', `turnkey:org-123:${a}`), { kind: 'turnkey', ref: 'org-123', address: a });
+  assert.deepEqual(parseSignerSpec('EXECUTOR_SIGNER', `turnkey:org-123@${a}`), { kind: 'turnkey', ref: 'org-123', address: a }, '@ still accepted');
+  assert.deepEqual(parseSignerSpec('EXECUTOR_SIGNER', `aws-kms:arn:aws:kms:us-east-1:1:key/abc:${a}`), { kind: 'aws-kms', ref: 'arn:aws:kms:us-east-1:1:key/abc', address: a });
+  assert.throws(() => parseSignerSpec('EXECUTOR_SIGNER', 'vault:x'), /EXECUTOR_SIGNER must be turnkey/);
   assert.throws(() => loadConfig({ EXECUTOR_SIGNER: 'turnkey:org' } as any), /EXECUTOR_SIGNER must be/);
-  assert.throws(() => live({ executorSigner: `turnkey:org-123@${a}` }), /not implemented yet; use EXECUTOR_SIGNER=env/);
-  assert.throws(() => live({ executorSigner: `aws-kms:key-1@${a}` }), /not implemented yet/);
-  await assert.rejects(new TurnkeySigner('org', a).signTransaction({} as any), /turnkey signer is not implemented yet/);
-  await assert.rejects(new KmsSigner('key', a).signTransaction({} as any), /aws-kms signer is not implemented yet/);
+  assert.ok(live({ executorSigner: turnkey(a) }).market.d.executor.address === a);
+  assert.throws(() => live({ executorSigner: `aws-kms:key-1:${a}` }), /AWS_REGION/);
+  assert.ok(live({ executorSigner: `aws-kms:key-1:${a}`, awsRegion: 'us-east-1', awsAccessKeyId: 'AKIDEXAMPLE', awsSecretAccessKey: 'test-secret' }));
+  assert.throws(() => live({ turnkeyApiPublicKey: '' }), /TURNKEY_API_PUBLIC_KEY/);
+  assert.throws(() => loadConfig({ ALLOW_ENV_SIGNER: 'true' } as any), /ALLOW_ENV_SIGNER is for CHAIN_NETWORK=robinhood-testnet only/);
 });
 
 test('uniqueness checks use signer addresses, the previous executor included', () => {
   assert.throws(() => live({ treasuryAddress: addr(NEW_KEY) }), /executor and treasury are the same address/);
-  assert.throws(() => live({ executorSignerPrev: 'env', executorPrevPrivateKey: OLD_KEY, treasuryAddress: addr(OLD_KEY) }), /previous executor and treasury are the same address/);
-  assert.throws(() => live({ executorSignerPrev: 'env', executorPrevPrivateKey: NEW_KEY }), /executor and previous executor are the same address/);
-  assert.throws(() => live({ executorSignerPrev: 'env' }), /EXECUTOR_SIGNER_PREV=env requires EXECUTOR_PREV_PRIVATE_KEY/);
-  assert.ok(live({ executorSignerPrev: 'env', executorPrevPrivateKey: OLD_KEY }));
+  assert.throws(() => live({ executorSignerPrev: turnkey(addr(OLD_KEY)), treasuryAddress: addr(OLD_KEY) }), /previous executor and treasury are the same address/);
+  assert.throws(() => live({ executorSignerPrev: turnkey(addr(NEW_KEY)) }), /executor and previous executor are the same address/);
+  assert.throws(() => live({ executorSignerPrev: 'env', executorPrevPrivateKey: OLD_KEY }), /EXECUTOR_SIGNER_PREV=env keeps the key in process memory/);
+  assert.ok(live({ executorSignerPrev: turnkey(addr(OLD_KEY)) }));
 });
 
 test('the env signer never exposes its key through JSON or inspection', () => {

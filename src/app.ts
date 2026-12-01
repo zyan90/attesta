@@ -11,7 +11,7 @@ import { FakeBull } from './settlement/fakeBull.ts';
 import { ChainExecutor, FakeExecutor, type Executor } from './settlement/executor.ts';
 import { Panel, RemotePanel, type VerifierPanel } from './trust/panel.ts';
 import { isPrivateKey } from './trust/signing.ts';
-import { isVaultSpec, parseSignerSpec, signerFromSpec, type RemoteSigner } from './settlement/signerPort.ts';
+import { parseSignerSpec, signerFromSpec, type RemoteSigner } from './settlement/signerPort.ts';
 import { DenylistSource, LayeredSource, screenWallet } from './trust/screening.ts';
 import { YenteSource } from './trust/yente.ts';
 import { AnySource, OfacSource, ofacStatus, refreshOfacIfDue, requireFreshOfacList } from './trust/ofac.ts';
@@ -63,15 +63,20 @@ async function checkClock(rpcUrl: string, clock: Clock) {
 }
 
 /**
- * A live transaction signer from its setting. Missing setting, missing key for `env`, or a vault
- * signer that is not implemented yet all refuse the boot. Messages name variables, never values.
+ * A live transaction signer from its setting: Turnkey or AWS KMS. An in-process key (env) is refused in
+ * http modes, except on testnet with ALLOW_ENV_SIGNER=true. Messages name variables, never values.
  */
-function liveSigner(mode: string, name: string, spec: string, envKey: string, keyName: string, role: string): RemoteSigner {
+function liveSigner(cfg: Config, mode: string, name: string, spec: string, envKey: string, keyName: string, role: string): RemoteSigner {
   const parsed = parseSignerSpec(name, spec);
-  if (!parsed) throw new Error(`${mode}=http requires ${name} (${role}): env as the interim with ${keyName}, later turnkey:<organizationId>@<0xaddress> or aws-kms:<keyId>@<0xaddress>`);
-  if (parsed.kind === 'env' && !isPrivateKey(envKey)) throw new Error(`${name}=env requires ${keyName} (${role})`);
-  if (isVaultSpec(parsed)) throw new Error(`${name}=${parsed.kind}:... is not implemented yet; use ${name}=env with ${keyName} as the interim`);
-  return signerFromSpec(parsed, envKey, keyName);
+  if (!parsed) throw new Error(`${mode}=http requires ${name} (${role}): turnkey:<organizationId>:<0xwalletAccount> or aws-kms:<keyId>:<0xaddress>`);
+  if (parsed.kind === 'env') {
+    if (!(cfg.allowEnvSigner && NETWORK.testnet)) throw new Error(`${name}=env keeps the key in process memory and is refused with ${mode}=http: use turnkey:<organizationId>:<0xwalletAccount> or aws-kms:<keyId>:<0xaddress> (ALLOW_ENV_SIGNER=true is accepted on testnet only)`);
+    if (!isPrivateKey(envKey)) throw new Error(`${name}=env requires ${keyName} (${role})`);
+  }
+  return signerFromSpec(parsed, envKey, keyName, {
+    turnkey: { apiPublicKey: cfg.turnkeyApiPublicKey, apiPrivateKey: cfg.turnkeyApiPrivateKey, baseUrl: cfg.turnkeyApiBase },
+    aws: { region: cfg.awsRegion, accessKeyId: cfg.awsAccessKeyId, secretAccessKey: cfg.awsSecretAccessKey, ...(cfg.awsSessionToken ? { sessionToken: cfg.awsSessionToken } : {}), ...(cfg.kmsEndpoint ? { endpoint: cfg.kmsEndpoint } : {}) },
+  });
 }
 
 type CfgOverride = Partial<Omit<Config, 'akash' | 'x402'>> & { akash?: Partial<Config['akash']>; x402?: Partial<Config['x402']> };
@@ -97,9 +102,9 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
   }
   if (cfg.verifierUrls.length && cfg.verifierUrls.length !== LOCKED.panel.size) throw new Error(`VERIFIER_URLS must list exactly ${LOCKED.panel.size} verifier services`);
   // production transaction signers (signerPort.ts): declared explicitly; env is the interim in-process key
-  const execSigner = httpBull ? liveSigner('BULL_MODE', 'EXECUTOR_SIGNER', cfg.executorSigner, cfg.executorPrivateKey, 'EXECUTOR_PRIVATE_KEY', 'the stream arbiter') : null;
-  const prevSigner = httpBull && cfg.executorSignerPrev ? liveSigner('BULL_MODE', 'EXECUTOR_SIGNER_PREV', cfg.executorSignerPrev, cfg.executorPrevPrivateKey, 'EXECUTOR_PREV_PRIVATE_KEY', 'the previous arbiter, kept for in-flight streams') : null;
-  const facSigner = httpX402 ? liveSigner('X402_MODE', 'X402_FACILITATOR_SIGNER', cfg.x402.facilitatorSigner, cfg.x402.facilitatorKey, 'X402_FACILITATOR_PRIVATE_KEY', 'pays settlement gas') : null;
+  const execSigner = httpBull ? liveSigner(cfg, 'BULL_MODE', 'EXECUTOR_SIGNER', cfg.executorSigner, cfg.executorPrivateKey, 'EXECUTOR_PRIVATE_KEY', 'the stream arbiter') : null;
+  const prevSigner = httpBull && cfg.executorSignerPrev ? liveSigner(cfg, 'BULL_MODE', 'EXECUTOR_SIGNER_PREV', cfg.executorSignerPrev, cfg.executorPrevPrivateKey, 'EXECUTOR_PREV_PRIVATE_KEY', 'the previous arbiter, kept for in-flight streams') : null;
+  const facSigner = httpX402 ? liveSigner(cfg, 'X402_MODE', 'X402_FACILITATOR_SIGNER', cfg.x402.facilitatorSigner, cfg.x402.facilitatorKey, 'X402_FACILITATOR_PRIVATE_KEY', 'pays settlement gas') : null;
   if ((httpBull || httpX402) && zeroAddr(cfg.treasuryAddress)) throw new Error(`TREASURY_ADDRESS must be a real, non-zero wallet when ${httpBull ? 'BULL_MODE' : 'X402_MODE'}=http`);
   if (cfg.akash.mode === 'http' && !isPrivateKey(cfg.akash.agentKey)) throw new Error('AKASH_MODE=http requires AKASH_AGENT_KEY (signs Akash lease attestations and meters)');
   if (cfg.bullPartnerRef && !isAddress(cfg.bullPartnerRef)) throw new Error('BULL_PARTNER_REF must be a 0x address');

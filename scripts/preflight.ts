@@ -19,6 +19,7 @@ import { isAddress, sameAddr } from '../src/lib/util.ts';
 import { X402 } from '../src/x402/protocol.ts';
 import { RemotePanel } from '../src/trust/panel.ts';
 import { isVaultSpec, parseSignerSpec } from '../src/settlement/signerPort.ts';
+import { checkAwsCredentials, checkTurnkeyCredentials } from '../src/settlement/vault.ts';
 import { YenteSource } from '../src/trust/yente.ts';
 import { CLOUDFLARE_IPV4, CLOUDFLARE_IPV6, CLOUDFLARE_SNAPSHOT_UTC } from '../src/trust/cloudflare-ips.ts';
 
@@ -144,8 +145,12 @@ const keyAddr = (k: string) => {
 function signerAddr(name: string, spec: string, key: string, keyName: string): { addr: string | null; kind: string; problem: string } {
   try {
     const p = parseSignerSpec(name, spec);
-    if (!p) return { addr: null, kind: '', problem: `${name} missing (env as the interim with ${keyName})` };
-    if (isVaultSpec(p)) return { addr: null, kind: p.kind, problem: `${name}=${p.kind}:... is not implemented yet (address ${p.address})` };
+    if (!p) return { addr: null, kind: '', problem: `${name} missing: turnkey:<organizationId>:<0xwalletAccount> or aws-kms:<keyId>:<0xaddress>` };
+    if (isVaultSpec(p)) {
+      const bad = p.kind === 'turnkey' ? checkTurnkeyCredentials({ apiPublicKey: cfg.turnkeyApiPublicKey, apiPrivateKey: cfg.turnkeyApiPrivateKey, baseUrl: cfg.turnkeyApiBase }) : checkAwsCredentials({ region: cfg.awsRegion, accessKeyId: cfg.awsAccessKeyId, secretAccessKey: cfg.awsSecretAccessKey, ...(cfg.kmsEndpoint ? { endpoint: cfg.kmsEndpoint } : {}) });
+      return bad ? { addr: null, kind: p.kind, problem: `${name}=${p.kind}: ${bad}` } : { addr: p.address, kind: p.kind, problem: '' };
+    }
+    if (!(cfg.allowEnvSigner && NETWORK.testnet)) return { addr: null, kind: 'env', problem: `${name}=env is refused in http modes (use Turnkey or AWS KMS; ALLOW_ENV_SIGNER=true on testnet only)` };
     const a = key ? keyAddr(key) : null;
     return a ? { addr: a, kind: 'env', problem: '' } : { addr: null, kind: 'env', problem: `${name}=env but ${keyName} is missing or invalid` };
   } catch (e) {
@@ -155,7 +160,7 @@ function signerAddr(name: string, spec: string, key: string, keyName: string): {
 if (live.bull) {
   const ex = signerAddr('EXECUTOR_SIGNER', cfg.executorSigner, cfg.executorPrivateKey, 'EXECUTOR_PRIVATE_KEY');
   add(ex.addr ? 'PASS' : 'FAIL', 'executor signer (stream arbiter)', ex.addr ? `${ex.addr} (${ex.kind})` : ex.problem);
-  if (ex.kind === 'env') add('WARN', 'executor signer', 'EXECUTOR_SIGNER=env keeps the key in process memory: interim until a vault signer (Turnkey/KMS) is implemented');
+  if (ex.kind === 'env' && ex.addr) add('WARN', 'executor signer', 'EXECUTOR_SIGNER=env with ALLOW_ENV_SIGNER=true: the key is in process memory (testnet only)');
   if (cfg.executorSignerPrev) {
     const pv = signerAddr('EXECUTOR_SIGNER_PREV', cfg.executorSignerPrev, cfg.executorPrevPrivateKey, 'EXECUTOR_PREV_PRIVATE_KEY');
     add(pv.addr ? 'PASS' : 'FAIL', 'previous executor signer (rotation)', pv.addr ? `${pv.addr} (${pv.kind}): still pauses streams that name it as arbiter` : pv.problem);
@@ -172,6 +177,7 @@ if (live.bull || live.x402) {
 if (live.x402) {
   const fa = signerAddr('X402_FACILITATOR_SIGNER', cfg.x402.facilitatorSigner, cfg.x402.facilitatorKey, 'X402_FACILITATOR_PRIVATE_KEY');
   add(fa.addr ? 'PASS' : 'FAIL', 'x402 facilitator signer (settlement gas)', fa.addr ? `${fa.addr} (${fa.kind})` : fa.problem);
+  if (fa.kind === 'env' && fa.addr) add('WARN', 'x402 facilitator signer', 'X402_FACILITATOR_SIGNER=env with ALLOW_ENV_SIGNER=true: the key is in process memory (testnet only)');
   if (fa.addr) roles.facilitator = fa.addr;
 }
 if (live.akash) {

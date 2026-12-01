@@ -18,7 +18,7 @@ test('on testnet it lifts the Cloudflare requirement and the unknown-country blo
   const script = `
     const { createApp } = await import('./src/app.ts');
     const { privateKeyToAccount } = await import('viem/accounts');
-    const cfg = { bullMode: 'fake', x402: { mode: 'http', facilitatorSigner: 'env', facilitatorKey: '${k('31')}' }, treasuryAddress: privateKeyToAccount('${k('41')}').address, sanctionsYenteUrl: 'https://yente.example', blockedCountries: ['KP'], databaseUrl: 'postgres://u@h/x', trustedEdge: 'none', akash: { mode: 'off' } };
+    const cfg = { bullMode: 'fake', x402: { mode: 'http', facilitatorSigner: 'env', facilitatorKey: '${k('31')}' }, allowEnvSigner: true, treasuryAddress: privateKeyToAccount('${k('41')}').address, sanctionsYenteUrl: 'https://yente.example', blockedCountries: ['KP'], databaseUrl: 'postgres://u@h/x', trustedEdge: 'none', akash: { mode: 'off' } };
     const out = {};
     try { createApp({ dbPath: ':memory:', cfg }); out.without = 'started'; } catch (e) { out.without = e.message; }
     const app = createApp({ dbPath: ':memory:', cfg: { ...cfg, testnetUntrustedEdge: true } });

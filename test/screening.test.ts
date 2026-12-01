@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { createApp } from '../src/app.ts';
 import { createClient } from '../src/sdk/client.ts';
 import { signerFromKey } from '../src/trust/signing.ts';
+import { VAULT_CFG, turnkey } from './vaultkeys.ts';
 import { DenylistSource, LayeredSource, geoBlocked, requestCountry, screenWallet } from '../src/trust/screening.ts';
 import { YenteSource } from '../src/trust/yente.ts';
 import { inCidr, isCloudflareIp } from '../src/trust/cloudflare-ips.ts';
@@ -190,8 +191,8 @@ const live = (over: Record<string, unknown> = {}) =>
     dbPath: ':memory:',
     cfg: {
       bullMode: 'http',
-      executorPrivateKey: k('11'),
-      executorSigner: 'env',
+      executorSigner: turnkey(signerFromKey(k('11')).address),
+      ...VAULT_CFG,
       databaseUrl: 'postgres://unused@localhost/x',
       indexerUrl: 'http://indexer.unused:42069',
       treasuryAddress: signerFromKey(k('41')).address,
@@ -216,7 +217,7 @@ test('yente is optional: BULL_MODE=http boots without SANCTIONS_YENTE_URL (the O
 test('live boot refuses TRUSTED_EDGE=none and an empty BLOCKED_COUNTRIES', () => {
   assert.throws(() => live({ trustedEdge: 'none' }), /requires TRUSTED_EDGE=cloudflare/);
   assert.throws(() => live({ blockedCountries: [] }), /requires BLOCKED_COUNTRIES/);
-  assert.throws(() => live({ bullMode: 'fake', verifierKeys: [], x402: { mode: 'http', facilitatorSigner: 'env', facilitatorKey: k('31') }, trustedEdge: 'none' }), /X402_MODE=http requires TRUSTED_EDGE=cloudflare/);
+  assert.throws(() => live({ bullMode: 'fake', verifierKeys: [], x402: { mode: 'http', facilitatorSigner: turnkey(signerFromKey(k('31')).address) }, trustedEdge: 'none' }), /X402_MODE=http requires TRUSTED_EDGE=cloudflare/);
   assert.equal(live().cfg.trustedEdge, 'cloudflare');
 });
 

@@ -12,6 +12,7 @@ import { streamCalldata } from '../src/settlement/bull.ts';
 import { ChainExecutor } from '../src/settlement/executor.ts';
 import { EnvHexSigner } from '../src/settlement/signerPort.ts';
 import { signerFromKey } from '../src/trust/signing.ts';
+import { VAULT_CFG, turnkey } from './vaultkeys.ts';
 import { FakeRpc } from './fakeRpc.ts';
 import { launch, world } from './helpers.ts';
 
@@ -147,7 +148,7 @@ test('live boot refuses a CORS wildcard', () => {
     () =>
       createApp({
         dbPath: ':memory:',
-        cfg: { bullMode: 'http', executorSigner: 'env', executorPrivateKey: k('11'), treasuryAddress: signerFromKey(k('41')).address, verifierKeys: [], verifierToken: 'test-verifier-token-0123456789', verifierUrls: ['http://a:1', 'http://b:1', 'http://c:1'], attestaSeatAddress: signerFromKey(k('21')).address, sanctionsYenteUrl: 'https://yente.example', trustedEdge: 'cloudflare', blockedCountries: ['KP'], databaseUrl: 'postgres://u@h/x', indexerUrl: 'http://i:1', corsOrigins: ['*'], akash: { mode: 'off' }, x402: { mode: 'off' } } as any,
+        cfg: { bullMode: 'http', executorSigner: turnkey(signerFromKey(k('11')).address), ...VAULT_CFG, treasuryAddress: signerFromKey(k('41')).address, verifierKeys: [], verifierToken: 'test-verifier-token-0123456789', verifierUrls: ['http://a:1', 'http://b:1', 'http://c:1'], attestaSeatAddress: signerFromKey(k('21')).address, sanctionsYenteUrl: 'https://yente.example', trustedEdge: 'cloudflare', blockedCountries: ['KP'], databaseUrl: 'postgres://u@h/x', indexerUrl: 'http://i:1', corsOrigins: ['*'], akash: { mode: 'off' }, x402: { mode: 'off' } } as any,
       }),
     /CORS_ORIGINS=\* is not allowed/,
   );

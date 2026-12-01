@@ -1,16 +1,18 @@
 // Signer port: every production transaction (executor pause/resume, x402 settlement) is signed
-// through a RemoteSigner, so a key vault (Turnkey, AWS KMS) can replace the in-process key later
-// without touching the callers. Callers never see key material; a signer exposes only its address.
+// through a RemoteSigner. Callers never see key material; a signer exposes only its address.
 //
 // Config shape (EXECUTOR_SIGNER, EXECUTOR_SIGNER_PREV, X402_FACILITATOR_SIGNER):
-//   env                          interim: the matching *_PRIVATE_KEY variable, signed in this process
-//   turnkey:<organizationId>@<0xaddress>   not implemented yet (stub)
-//   aws-kms:<keyId or ARN>@<0xaddress>     not implemented yet (stub)
-// The address is declared for vault signers so uniqueness checks can run before any vault call;
-// a real implementation must confirm the vault key derives to exactly that address.
+//   turnkey:<organizationId>:<0xwalletAccount>   Turnkey (primary), src/settlement/vault.ts
+//   aws-kms:<keyId | ARN | alias>:<0xaddress>    AWS KMS secp256k1 key (alternate)
+//   env                                          the *_PRIVATE_KEY variable, signed in this process:
+//                                                local/fake modes; in http modes only on testnet with
+//                                                ALLOW_ENV_SIGNER=true
+// ("@" is still accepted in place of the last ":".) The address is declared so uniqueness checks run
+// before any vault call; every vault signature is checked to recover to exactly that address.
 import { privateKeyToAccount } from 'viem/accounts';
 import type { Hex } from 'viem';
 import { sameAddr } from '../lib/util.ts';
+import { KmsSigner, TurnkeySigner, checkAwsCredentials, checkTurnkeyCredentials, type AwsCredentials, type TurnkeyCredentials } from './vault.ts';
 
 export interface TxFees {
   maxFeePerGas: bigint;
@@ -61,25 +63,12 @@ export class EnvHexSigner implements RemoteSigner {
   }
 }
 
-abstract class VaultStub implements RemoteSigner {
-  abstract readonly kind: 'turnkey' | 'aws-kms';
-  readonly address: string;
-  readonly ref: string;
-  constructor(ref: string, address: string) {
-    this.ref = ref;
-    this.address = address;
-  }
-  async signTransaction(_tx: TxRequest): Promise<string> {
-    throw new Error(`${this.kind} signer is not implemented yet (use the env signer as the interim)`);
-  }
-}
+export { TurnkeySigner, KmsSigner } from './vault.ts';
 
-export class TurnkeySigner extends VaultStub {
-  readonly kind = 'turnkey' as const;
-}
-
-export class KmsSigner extends VaultStub {
-  readonly kind = 'aws-kms' as const;
+/** Vault credentials (from config; never logged). */
+export interface VaultCredentials {
+  turnkey?: TurnkeyCredentials;
+  aws?: AwsCredentials;
 }
 
 export type SignerSpec = { kind: 'env' } | { kind: 'turnkey' | 'aws-kms'; ref: string; address: string };
@@ -89,23 +78,30 @@ export function parseSignerSpec(name: string, raw: string): SignerSpec | null {
   const v = raw.trim();
   if (!v) return null;
   if (v === 'env') return { kind: 'env' };
-  const m = /^(turnkey|aws-kms):(.+)@(0x[0-9a-fA-F]{40})$/.exec(v);
+  const m = /^(turnkey|aws-kms):(.+)[:@](0x[0-9a-fA-F]{40})$/.exec(v);
   if (m && m[2]!.trim()) return { kind: m[1] as 'turnkey' | 'aws-kms', ref: m[2]!, address: m[3]! };
-  throw new Error(`${name} must be env, turnkey:<organizationId>@<0xaddress> or aws-kms:<keyId>@<0xaddress>`);
+  throw new Error(`${name} must be turnkey:<organizationId>:<0xwalletAccount>, aws-kms:<keyId>:<0xaddress> or env`);
 }
 
 export function isVaultSpec(s: SignerSpec | null): s is Extract<SignerSpec, { ref: string }> {
   return !!s && s.kind !== 'env';
 }
 
-/** Build the signer for a spec; `envKey` is used only for `env`. */
-export function signerFromSpec(spec: SignerSpec, envKey: string, keyName: string): RemoteSigner {
+/** Build the signer for a spec; `envKey` is used only for `env`, `vault` only for vault signers. */
+export function signerFromSpec(spec: SignerSpec, envKey: string, keyName: string, vault: VaultCredentials = {}): RemoteSigner {
   if (spec.kind === 'env') {
     if (!KEY.test(envKey)) throw new Error(`signer env requires ${keyName} (0x + 64 hex characters)`);
     return new EnvHexSigner(envKey);
   }
   if (!ADDR.test(spec.address)) throw new Error('vault signer address must be a 0x address');
-  return spec.kind === 'turnkey' ? new TurnkeySigner(spec.ref, spec.address) : new KmsSigner(spec.ref, spec.address);
+  if (spec.kind === 'turnkey') {
+    const bad = checkTurnkeyCredentials(vault.turnkey ?? {});
+    if (bad) throw new Error(`turnkey signer: ${bad}`);
+    return new TurnkeySigner(spec.ref, spec.address, vault.turnkey!);
+  }
+  const bad = checkAwsCredentials(vault.aws ?? {});
+  if (bad) throw new Error(`aws-kms signer: ${bad}`);
+  return new KmsSigner(spec.ref, spec.address, vault.aws!);
 }
 
 /**

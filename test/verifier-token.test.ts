@@ -7,13 +7,14 @@ import { fileURLToPath } from 'node:url';
 import { createApp } from '../src/app.ts';
 import { loadConfig } from '../src/config.ts';
 import { signerFromKey } from '../src/trust/signing.ts';
+import { VAULT_CFG, turnkey } from './vaultkeys.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const k = (b: string) => `0x${b.repeat(32)}`;
 const live = (verifierToken: string) =>
   createApp({
     dbPath: ':memory:',
-    cfg: { bullMode: 'http', executorSigner: 'env', executorPrivateKey: k('11'), databaseUrl: 'postgres://unused@localhost/x', indexerUrl: 'http://indexer.unused:42069', treasuryAddress: signerFromKey(k('41')).address, verifierKeys: [], verifierToken, verifierUrls: ['http://s0:1', 'http://s1:1', 'http://s2:1'], attestaSeatAddress: signerFromKey(k('21')).address, trustedEdge: 'cloudflare', blockedCountries: ['KP'], akash: { mode: 'off' }, x402: { mode: 'off' } } as any,
+    cfg: { bullMode: 'http', executorSigner: turnkey(signerFromKey(k('11')).address), ...VAULT_CFG, databaseUrl: 'postgres://unused@localhost/x', indexerUrl: 'http://indexer.unused:42069', treasuryAddress: signerFromKey(k('41')).address, verifierKeys: [], verifierToken, verifierUrls: ['http://s0:1', 'http://s1:1', 'http://s2:1'], attestaSeatAddress: signerFromKey(k('21')).address, trustedEdge: 'cloudflare', blockedCountries: ['KP'], akash: { mode: 'off' }, x402: { mode: 'off' } } as any,
   });
 
 test('live boot refuses a missing or short VERIFIER_TOKEN', () => {

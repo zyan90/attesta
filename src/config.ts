@@ -174,6 +174,18 @@ export interface Config {
    * Lifts the TRUSTED_EDGE=cloudflare requirement and the "unknown country is blocked" rule. Refused on mainnet.
    */
   testnetUntrustedEdge: boolean;
+  /** Turnkey API key (sealed Railway variables) for turnkey:... signers. */
+  turnkeyApiPublicKey: string;
+  turnkeyApiPrivateKey: string;
+  turnkeyApiBase: string;
+  /** AWS credentials (sealed) for aws-kms:... signers. */
+  awsRegion: string;
+  awsAccessKeyId: string;
+  awsSecretAccessKey: string;
+  awsSessionToken: string;
+  kmsEndpoint: string;
+  /** ALLOW_ENV_SIGNER: an in-process key signer in http modes, on testnet only. */
+  allowEnvSigner: boolean;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -267,6 +279,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     trustedEdge: mode('TRUSTED_EDGE', env.TRUSTED_EDGE, ['cloudflare', 'none'], 'none'),
     edgeClientIpHeader: str(env.EDGE_CLIENT_IP_HEADER, '').toLowerCase(),
     testnetUntrustedEdge: bool(env.TESTNET_LOCAL_UNTRUSTED_EDGE, false),
+    turnkeyApiPublicKey: str(env.TURNKEY_API_PUBLIC_KEY, ''),
+    turnkeyApiPrivateKey: str(env.TURNKEY_API_PRIVATE_KEY, ''),
+    turnkeyApiBase: str(env.TURNKEY_API_BASE, 'https://api.turnkey.com'),
+    awsRegion: str(env.AWS_REGION, ''),
+    awsAccessKeyId: str(env.AWS_ACCESS_KEY_ID, ''),
+    awsSecretAccessKey: str(env.AWS_SECRET_ACCESS_KEY, ''),
+    awsSessionToken: str(env.AWS_SESSION_TOKEN, ''),
+    kmsEndpoint: str(env.KMS_ENDPOINT, ''),
+    allowEnvSigner: bool(env.ALLOW_ENV_SIGNER, false),
   };
   return validate(cfg);
 }
@@ -292,6 +313,7 @@ function validate(cfg: Config): Config {
   if (cfg.sanctionsYenteUrl && !/^https?:\/\/[^\s]+$/.test(cfg.sanctionsYenteUrl)) fail('SANCTIONS_YENTE_URL must be an http(s) URL');
   if (!Number.isInteger(cfg.sanctionsYenteTimeoutMs) || cfg.sanctionsYenteTimeoutMs < 500 || cfg.sanctionsYenteTimeoutMs > 30_000) fail('SANCTIONS_YENTE_TIMEOUT_MS must be 500-30000');
   if (cfg.blockedCountries.some((c) => !/^[A-Z]{2}$/.test(c))) fail('BLOCKED_COUNTRIES must be comma-separated ISO 3166-1 alpha-2 codes (e.g. KP,IR,CU,SY)');
+  if (cfg.allowEnvSigner && !NETWORK.testnet) fail('ALLOW_ENV_SIGNER is for CHAIN_NETWORK=robinhood-testnet only; mainnet signs through Turnkey or AWS KMS');
   if (cfg.testnetUntrustedEdge && !NETWORK.testnet) fail('TESTNET_LOCAL_UNTRUSTED_EDGE is for local runs on CHAIN_NETWORK=robinhood-testnet only; never on mainnet');
   if (cfg.edgeClientIpHeader && !/^[a-z0-9-]+$/.test(cfg.edgeClientIpHeader)) fail('EDGE_CLIENT_IP_HEADER must be a header name such as x-real-ip');
   if (cfg.databaseUrl && !/^postgres(ql)?:\/\/\S+$/.test(cfg.databaseUrl)) fail('DATABASE_URL must be a postgres:// or postgresql:// URL');

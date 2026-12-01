@@ -84,6 +84,7 @@ test('fake Bull enforces stream rules: arbiter pauses, only payer cancels, nothi
 import { createApp } from '../src/app.ts';
 import { Panel } from '../src/trust/panel.ts';
 import { signerFromKey } from '../src/trust/signing.ts';
+import { VAULT_CFG, turnkey } from './vaultkeys.ts';
 
 const k = (b: string) => `0x${b.repeat(32)}`;
 const KEYS = { exec: k('11'), v1: k('21'), v2: k('22'), v3: k('23'), fac: k('31') };
@@ -91,8 +92,8 @@ const addr = (key: string) => signerFromKey(key).address;
 const TREASURY = addr(k('41'));
 const liveCfg = (over: Record<string, unknown> = {}) => ({
   bullMode: 'http',
-  executorPrivateKey: KEYS.exec,
-  executorSigner: 'env',
+  executorSigner: turnkey(addr(KEYS.exec)),
+  ...VAULT_CFG,
   databaseUrl: 'postgres://unused@localhost/x',
   indexerUrl: 'http://indexer.unused:42069',
   treasuryAddress: TREASURY,
@@ -138,8 +139,9 @@ test('BULL_MODE=http refuses to boot without three verifier services and the Att
   assert.throws(() => boot({ verifierKeys: [KEYS.v1, KEYS.v2, KEYS.v3] }), noKeyIn(/VERIFIER_KEYS is for local runs and tests only/));
 });
 
-test('http boot refuses a missing executor key or a zero/placeholder treasury', () => {
-  assert.throws(() => boot({ executorPrivateKey: '' }), noKeyIn(/EXECUTOR_PRIVATE_KEY/));
+test('http boot refuses missing vault credentials, an in-process key, or a zero/placeholder treasury', () => {
+  assert.throws(() => boot({ turnkeyApiPrivateKey: '' }), noKeyIn(/TURNKEY_API_PRIVATE_KEY/));
+  assert.throws(() => boot({ executorSigner: 'env', executorPrivateKey: KEYS.exec }), noKeyIn(/EXECUTOR_SIGNER=env keeps the key in process memory and is refused/));
   assert.throws(() => boot({ treasuryAddress: '0x' + '0'.repeat(40) }), noKeyIn(/TREASURY_ADDRESS must be a real, non-zero wallet/));
   assert.throws(() => boot({ treasuryAddress: '' }), noKeyIn(/TREASURY_ADDRESS/));
 });
@@ -153,14 +155,14 @@ test('http boot refuses executor == Attesta panel seat', () => {
 });
 
 test('X402_MODE=http requires a facilitator key that is its own wallet', () => {
-  assert.throws(() => boot({ x402: { mode: 'http', facilitatorSigner: 'env', facilitatorKey: '' } }), noKeyIn(/X402_FACILITATOR_PRIVATE_KEY/));
-  assert.throws(() => boot({ x402: { mode: 'http', facilitatorSigner: 'env', facilitatorKey: KEYS.exec } }), noKeyIn(/executor and x402 facilitator are the same address/));
-  assert.throws(() => boot({ x402: { mode: 'http', facilitatorSigner: 'env', facilitatorKey: KEYS.v1 } }), noKeyIn(/Attesta panel seat and x402 facilitator are the same address/));
-  assert.throws(() => boot({ bullMode: 'fake', verifierKeys: [], x402: { mode: 'http', facilitatorSigner: 'env', facilitatorKey: KEYS.fac }, treasuryAddress: '0x' + '0'.repeat(40) }), noKeyIn(/TREASURY_ADDRESS.*X402_MODE=http/));
+  assert.throws(() => boot({ x402: { mode: 'http', facilitatorSigner: 'env', facilitatorKey: KEYS.fac } }), noKeyIn(/X402_FACILITATOR_SIGNER=env keeps the key in process memory and is refused/));
+  assert.throws(() => boot({ x402: { mode: 'http', facilitatorSigner: turnkey(addr(KEYS.exec)) } }), noKeyIn(/executor and x402 facilitator are the same address/));
+  assert.throws(() => boot({ x402: { mode: 'http', facilitatorSigner: turnkey(addr(KEYS.v1)) } }), noKeyIn(/Attesta panel seat and x402 facilitator are the same address/));
+  assert.throws(() => boot({ bullMode: 'fake', verifierKeys: [], x402: { mode: 'http', facilitatorSigner: turnkey(addr(KEYS.fac)) }, treasuryAddress: '0x' + '0'.repeat(40) }), noKeyIn(/TREASURY_ADDRESS.*X402_MODE=http/));
 });
 
 test('a correct http config passes the boot checks without touching the network', () => {
-  const app = boot({ x402: { mode: 'http', facilitatorSigner: 'env', facilitatorKey: KEYS.fac } });
+  const app = boot({ x402: { mode: 'http', facilitatorSigner: turnkey(addr(KEYS.fac)) } });
   assert.equal(app.cfg.bullMode, 'http');
 });
 

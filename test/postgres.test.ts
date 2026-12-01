@@ -12,6 +12,7 @@ import { createApp } from '../src/app.ts';
 import { SqliteStore } from '../src/lib/store.ts';
 import { PostgresStore } from '../src/lib/store.postgres.ts';
 import { signerFromKey } from '../src/trust/signing.ts';
+import { VAULT_CFG, turnkey } from './vaultkeys.ts';
 import { migrateSqliteToPostgres } from '../scripts/migrate-sqlite.ts';
 import { world } from './helpers.ts';
 
@@ -24,7 +25,7 @@ test('http boot refuses to start without DATABASE_URL', () => {
   assert.throws(
     () =>
       createApp({
-        cfg: { bullMode: 'http', executorSigner: 'env', executorPrivateKey: k('11'), treasuryAddress: signerFromKey(k('41')).address, verifierKeys: [], verifierToken: 'test-verifier-token-0123456789', verifierUrls: ['http://seat0.internal:8081', 'http://seat1.internal:8081', 'http://seat2.internal:8081'], attestaSeatAddress: signerFromKey(k('21')).address, sanctionsYenteUrl: 'https://yente.example', trustedEdge: 'cloudflare', blockedCountries: ['KP'], databaseUrl: '', indexerUrl: 'http://indexer.unused:42069', akash: { mode: 'off' }, x402: { mode: 'off' } } as any,
+        cfg: { bullMode: 'http', executorSigner: turnkey(signerFromKey(k('11')).address), ...VAULT_CFG, treasuryAddress: signerFromKey(k('41')).address, verifierKeys: [], verifierToken: 'test-verifier-token-0123456789', verifierUrls: ['http://seat0.internal:8081', 'http://seat1.internal:8081', 'http://seat2.internal:8081'], attestaSeatAddress: signerFromKey(k('21')).address, sanctionsYenteUrl: 'https://yente.example', trustedEdge: 'cloudflare', blockedCountries: ['KP'], databaseUrl: '', indexerUrl: 'http://indexer.unused:42069', akash: { mode: 'off' }, x402: { mode: 'off' } } as any,
       }),
     /BULL_MODE=http requires DATABASE_URL \(Postgres\)/,
   );
