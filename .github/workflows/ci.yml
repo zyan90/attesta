@@ -98,3 +98,5 @@ jobs:
       - run: npm ci
       - name: Bull pin check (live trust document)
         run: node scripts/preflight.ts --pins
+      - name: USDG proxy and implementation unchanged (chain 4663)
+        run: node scripts/check-usdg.ts

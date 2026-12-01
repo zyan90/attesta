@@ -11,6 +11,7 @@ import { createPublicClient, formatEther, http, type Hex } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { LOCKED, NETWORK, loadConfig } from '../src/config.ts';
 import { fetchOfacList } from '../src/trust/ofac.ts';
+import { checkUsdgImplementation, viemUsdgReader } from '../src/settlement/usdg.ts';
 import { HttpBull, trustPinDrift } from '../src/settlement/bull.ts';
 import { HttpIndexer } from '../src/settlement/indexer.ts';
 import { HttpAkash } from '../src/adapters/akash/client.ts';
@@ -94,6 +95,15 @@ const code = async (a: string) => ((await reader.getCode({ address: a as Hex }))
 try {
   if (!isAddress(LOCKED.usdg)) add('FAIL', 'USDG token', NETWORK.testnet ? 'set USDG_ADDRESS (deploy with scripts/testnet/deploy-test-usdg.ts)' : 'missing');
   else add((await code(LOCKED.usdg)) ? 'PASS' : 'FAIL', 'USDG token deployed', `${LOCKED.usdg} on ${NETWORK.name}`);
+  // mainnet USDG is an upgradeable proxy: an upgrade (new implementation or changed code) is a blocker until reviewed
+  if (!NETWORK.testnet) {
+    try {
+      const u = await checkUsdgImplementation(viemUsdgReader(cfg.rpcUrl));
+      add(u.ok ? 'PASS' : 'FAIL', 'USDG implementation pinned', u.ok ? `${u.implementation} (proxy and implementation code hashes match)` : `${u.problems.join('; ')}; review before repinning (src/settlement/usdg.ts)`);
+    } catch (e) {
+      add('FAIL', 'USDG implementation pinned', `could not read: ${(e as Error).message.split(String.fromCharCode(10))[0]}`);
+    }
+  }
   if (live.x402) {
     add((await code(X402.permit2)) ? 'PASS' : 'FAIL', 'Permit2 deployed', X402.permit2);
     add((await code(X402.proxy)) ? 'PASS' : 'FAIL', 'x402 Permit2 proxy deployed', X402.proxy);
