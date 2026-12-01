@@ -5,15 +5,17 @@
 // pause() returns as soon as the RPC accepts the transaction; the Confirmer watches the receipt
 // off the worker tick, replaces a stuck pause at the same nonce, and reports a pause that is not
 // mined within 15 s (Sev-0). Nonces are persisted before use (NonceLedger).
+// Signing goes through a RemoteSigner (signerPort.ts); during a key rotation the previous executor
+// signer is kept so streams that still name the old address as arbiter can be paused and resumed.
 import { createPublicClient, defineChain, http, keccak256, type Hex } from 'viem';
-import { privateKeyToAccount, type PrivateKeyAccount } from 'viem/accounts';
-import { LOCKED, type Config } from '../config.ts';
+import { LOCKED } from '../config.ts';
 import type { Store } from '../lib/store.ts';
 import { sameAddr, systemClock, type Clock } from '../lib/util.ts';
 import type { BullClient, BullTx } from './bull.ts';
 import type { FakeBull } from './fakeBull.ts';
 import { Confirmer, type Fees, type Receipt, type Tracked, type TxOutcome } from './confirmer.ts';
 import { NonceLedger } from './nonces.ts';
+import { restrictSigner, type RemoteSigner } from './signerPort.ts';
 
 export interface Executor {
   address: string;
@@ -86,34 +88,53 @@ interface Unsigned {
   gas: bigint;
 }
 
+export interface ExecutorSigners {
+  /** arbiter for every new stream */
+  current: RemoteSigner;
+  /** the rotated-out executor: still signs pause/resume for streams that name it as arbiter */
+  previous?: RemoteSigner;
+}
+
 export class ChainExecutor implements Executor {
   address: string;
   bull: BullClient;
   rpc: ExecRpc;
-  ledger: NonceLedger;
   confirmer: Confirmer;
   clock: Clock;
-  private account: PrivateKeyAccount;
-  private txs = new Map<number, Unsigned>(); // nonce -> what was signed (for same-nonce replacement)
-  constructor(cfg: Config, bull: BullClient, store: Store, opts: { rpc?: ExecRpc; clock?: Clock; log?: (m: string) => void; bumpAfterMs?: number; deadlineMs?: number } = {}) {
-    if (!cfg.executorPrivateKey) throw new Error('EXECUTOR_PRIVATE_KEY is required when BULL_MODE=http');
-    this.account = privateKeyToAccount(cfg.executorPrivateKey as Hex);
-    this.address = this.account.address;
+  private signers: RemoteSigner[];
+  private ledgers = new Map<string, NonceLedger>();
+  private txs = new Map<string, Unsigned>(); // `${from}:${nonce}` -> what was signed (for same-nonce replacement)
+  constructor(signers: ExecutorSigners, bull: BullClient, store: Store, opts: { rpc?: ExecRpc; rpcUrl?: string; clock?: Clock; log?: (m: string) => void; bumpAfterMs?: number; deadlineMs?: number } = {}) {
+    if (signers.previous && sameAddr(signers.previous.address, signers.current.address)) throw new Error('EXECUTOR_SIGNER_PREV must be a different wallet from EXECUTOR_SIGNER');
+    // safe-send at the signer: Bull's pinned Streams contract only (plus the empty self-transfer gap filler), never ETH
+    this.signers = [signers.current, ...(signers.previous ? [signers.previous] : [])].map((x) => restrictSigner(x, { to: [LOCKED.bull.stream], allowSelfEmpty: true, label: 'executor' }));
+    this.address = signers.current.address;
     this.bull = bull;
-    this.rpc = opts.rpc ?? viemRpc(cfg.rpcUrl);
+    if (!opts.rpc && !opts.rpcUrl) throw new Error('ChainExecutor needs an RPC');
+    this.rpc = opts.rpc ?? viemRpc(opts.rpcUrl!);
     this.clock = opts.clock ?? systemClock;
     const now = () => this.clock.now();
-    this.ledger = new NonceLedger(store, this.address, now);
+    for (const x of this.signers) this.ledgers.set(x.address.toLowerCase(), new NonceLedger(store, x.address, now));
     this.confirmer = new Confirmer({
-      ledger: this.ledger,
+      ledger: (from) => this.ledger(from),
       now,
       receipt: (h) => this.rpc.receipt(h),
       currentFees: () => this.rpc.fees(),
-      rebroadcast: (t, fees) => this.signAndSend(t.nonce, this.txs.get(t.nonce)!, fees),
+      rebroadcast: (t, fees) => this.signAndSend(this.signerFor(t.from)!, t.nonce, this.txs.get(`${t.from.toLowerCase()}:${t.nonce}`)!, fees),
       ...(opts.log ? { log: opts.log } : {}),
       ...(opts.bumpAfterMs !== undefined ? { bumpAfterMs: opts.bumpAfterMs } : {}),
       ...(opts.deadlineMs !== undefined ? { deadlineMs: opts.deadlineMs } : {}),
     });
+  }
+
+  /** The nonce ledger of the current executor (or of `from`). */
+  ledger(from: string = this.address): NonceLedger {
+    const l = this.ledgers.get(from.toLowerCase());
+    if (!l) throw new Error(`no signer for ${from}`);
+    return l;
+  }
+  private signerFor(addr: string) {
+    return this.signers.find((x) => sameAddr(x.address, addr));
   }
 
   onOutcome(cb: (o: TxOutcome) => void) {
@@ -124,62 +145,60 @@ export class ChainExecutor implements Executor {
   }
 
   /** Safe-send: only Bull's own pause/resume calldata, only to the pinned Streams contract, never ETH. */
-  private async checked(id: string, pick: 'pauseTransaction' | 'resumeTransaction'): Promise<BullTx | null> {
+  private async checked(id: string, pick: 'pauseTransaction' | 'resumeTransaction'): Promise<{ tx: BullTx; signer: RemoteSigner } | null> {
     const s = await this.bull.getStream(id);
-    if (!sameAddr(s.arbiter, this.address)) throw new Error(`executor is not the arbiter of stream ${id}`);
+    const signer = s.arbiter ? this.signerFor(s.arbiter) : undefined;
+    if (!signer) throw new Error(`executor is not the arbiter of stream ${id}`);
     const tx = s[pick] as BullTx | null;
     if (!tx) return null;
     if (!sameAddr(tx.to, LOCKED.bull.stream)) throw new Error(`refusing ${pick}: target is not the pinned Streams contract`);
     if (BigInt(tx.value ?? 0) !== 0n) throw new Error(`refusing ${pick}: carries ETH`);
-    return tx;
+    return { tx, signer };
   }
 
   /** Sign at a reserved nonce, record the raw tx (write-ahead), then broadcast. Value is always 0. */
-  private async signAndSend(nonce: number, u: Unsigned, fees: Fees): Promise<string> {
-    // every copy (replacements included) goes to the pinned Streams contract; the only other shape is
-    // the recovery gap filler: an empty self-transfer, which can move nothing
-    const gapFill = sameAddr(u.to, this.address) && u.data === '0x';
-    if (!sameAddr(u.to, LOCKED.bull.stream) && !gapFill) throw new Error('refusing to sign: target is not the pinned Streams contract');
-    const raw = await this.account.signTransaction({ chainId: this.rpc.chainId, type: 'eip1559', to: u.to as Hex, data: u.data as Hex, value: 0n, nonce, gas: u.gas, maxFeePerGas: fees.maxFeePerGas, maxPriorityFeePerGas: fees.maxPriorityFeePerGas });
-    const hash = keccak256(raw);
-    this.ledger.signed(nonce, raw, hash);
+  private async signAndSend(signer: RemoteSigner, nonce: number, u: Unsigned, fees: Fees): Promise<string> {
+    const raw = await signer.signTransaction({ to: u.to, data: u.data, value: 0n, nonce, gas: u.gas, fees, chainId: this.rpc.chainId });
+    const hash = keccak256(raw as Hex);
+    const ledger = this.ledger(signer.address);
+    ledger.signed(nonce, raw, hash);
     const accepted = await this.rpc.sendRaw(raw);
-    this.ledger.mark(nonce, 'sent');
+    ledger.mark(nonce, 'sent');
     return accepted || hash;
   }
 
-  private async broadcast(purpose: string, tx: BullTx): Promise<{ nonce: number; hash: string; fees: Fees }> {
-    const gas = ((await this.rpc.estimateGas({ from: this.address, to: tx.to, data: tx.data })) * 12n) / 10n;
+  private async broadcast(signer: RemoteSigner, purpose: string, tx: BullTx): Promise<{ nonce: number; hash: string; fees: Fees }> {
+    const gas = ((await this.rpc.estimateGas({ from: signer.address, to: tx.to, data: tx.data })) * 12n) / 10n;
     const fees = await this.rpc.fees();
-    const nonce = await this.ledger.reserve(purpose, () => this.rpc.pendingNonce(this.address));
+    const nonce = await this.ledger(signer.address).reserve(purpose, () => this.rpc.pendingNonce(signer.address));
     const u = { to: tx.to, data: tx.data, gas };
-    this.txs.set(nonce, u);
-    const hash = await this.signAndSend(nonce, u, fees);
+    this.txs.set(`${signer.address.toLowerCase()}:${nonce}`, u);
+    const hash = await this.signAndSend(signer, nonce, u, fees);
     return { nonce, hash, fees };
   }
 
   async pause(id: string): Promise<string> {
     const inflight = this.confirmer.inFlight(id, 'pause');
     if (inflight) return inflight.hashes.at(-1)!; // already on its way: never queue a second pause behind it
-    const tx = await this.checked(id, 'pauseTransaction');
-    if (!tx) return 'noop';
-    const { nonce, hash, fees } = await this.broadcast(`pause:${id}`, tx);
+    const c = await this.checked(id, 'pauseTransaction');
+    if (!c) return 'noop';
+    const { nonce, hash, fees } = await this.broadcast(c.signer, `pause:${id}`, c.tx);
     const now = this.clock.now();
-    const t: Tracked = { kind: 'pause', streamId: id, nonce, fees, hashes: [hash], firstSentAt: now, lastSentAt: now, deadlineMissed: false };
+    const t: Tracked = { kind: 'pause', streamId: id, from: c.signer.address, nonce, fees, hashes: [hash], firstSentAt: now, lastSentAt: now, deadlineMissed: false };
     this.confirmer.track(t);
     return hash;
   }
 
   /** Resume is not time-critical (nothing vests while paused): wait for the receipt as before. */
   async resume(id: string): Promise<string> {
-    const tx = await this.checked(id, 'resumeTransaction');
-    if (!tx) return 'noop';
-    const { nonce, hash } = await this.broadcast(`resume:${id}`, tx);
+    const c = await this.checked(id, 'resumeTransaction');
+    if (!c) return 'noop';
+    const { nonce, hash } = await this.broadcast(c.signer, `resume:${id}`, c.tx);
     const until = Date.now() + 60_000;
     for (;;) {
       const r = await this.rpc.receipt(hash);
       if (r) {
-        this.ledger.mark(nonce, 'mined');
+        this.ledger(c.signer.address).mark(nonce, 'mined');
         if (r.status !== 'success') throw new Error(`resumeTransaction ${hash} reverted on chain`);
         return hash;
       }
@@ -194,27 +213,30 @@ export class ChainExecutor implements Executor {
    * crash between reserve and sign cannot block every later pause. A nonce is never handed out twice.
    */
   async recover(log: (m: string) => void = () => {}) {
-    const mined = await this.rpc.minedNonce(this.address);
-    for (const e of this.ledger.open()) {
-      if (e.nonce < mined) {
-        this.ledger.mark(e.nonce, 'mined');
-        continue;
-      }
-      const last = e.raws.at(-1);
-      if (last) {
-        try {
-          await this.rpc.sendRaw(last.raw);
-          log(`[executor] re-broadcast nonce ${e.nonce} (${e.purpose}) after restart`);
-        } catch (err) {
-          log(`[executor] re-broadcast of nonce ${e.nonce} failed: ${(err as Error).message}`);
+    for (const signer of this.signers) {
+      const ledger = this.ledger(signer.address);
+      const mined = await this.rpc.minedNonce(signer.address);
+      for (const e of ledger.open()) {
+        if (e.nonce < mined) {
+          ledger.mark(e.nonce, 'mined');
+          continue;
         }
-        continue;
+        const last = e.raws.at(-1);
+        if (last) {
+          try {
+            await this.rpc.sendRaw(last.raw);
+            log(`[executor] re-broadcast nonce ${e.nonce} (${e.purpose}) after restart`);
+          } catch (err) {
+            log(`[executor] re-broadcast of nonce ${e.nonce} failed: ${(err as Error).message}`);
+          }
+          continue;
+        }
+        const u = { to: signer.address, data: '0x', gas: 21_000n };
+        this.txs.set(`${signer.address.toLowerCase()}:${e.nonce}`, u);
+        await this.signAndSend(signer, e.nonce, u, await this.rpc.fees());
+        ledger.mark(e.nonce, 'replaced_gap');
+        log(`[executor] nonce ${e.nonce} was reserved but never signed (${e.purpose}): filled with a 0-value self-transfer`);
       }
-      const u = { to: this.address, data: '0x', gas: 21_000n };
-      this.txs.set(e.nonce, u);
-      await this.signAndSend(e.nonce, u, await this.rpc.fees());
-      this.ledger.mark(e.nonce, 'replaced_gap');
-      log(`[executor] nonce ${e.nonce} was reserved but never signed (${e.purpose}): filled with a 0-value self-transfer`);
     }
   }
 }

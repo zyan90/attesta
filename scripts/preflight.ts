@@ -9,6 +9,7 @@ import { HttpBull } from '../src/settlement/bull.ts';
 import { HttpAkash } from '../src/adapters/akash/client.ts';
 import { isAddress, sameAddr } from '../src/lib/util.ts';
 import { X402 } from '../src/x402/protocol.ts';
+import { isVaultSpec, parseSignerSpec } from '../src/settlement/signerPort.ts';
 import { YenteSource } from '../src/trust/yente.ts';
 import { CLOUDFLARE_IPV4, CLOUDFLARE_IPV6, CLOUDFLARE_SNAPSHOT_UTC } from '../src/trust/cloudflare-ips.ts';
 
@@ -63,10 +64,29 @@ const keyAddr = (k: string) => {
     return null;
   }
 };
+/** Address of a configured signer, or why there is none. Never prints key material. */
+function signerAddr(name: string, spec: string, key: string, keyName: string): { addr: string | null; kind: string; problem: string } {
+  try {
+    const p = parseSignerSpec(name, spec);
+    if (!p) return { addr: null, kind: '', problem: `${name} missing (env as the interim with ${keyName})` };
+    if (isVaultSpec(p)) return { addr: null, kind: p.kind, problem: `${name}=${p.kind}:... is not implemented yet (address ${p.address})` };
+    const a = key ? keyAddr(key) : null;
+    return a ? { addr: a, kind: 'env', problem: '' } : { addr: null, kind: 'env', problem: `${name}=env but ${keyName} is missing or invalid` };
+  } catch (e) {
+    return { addr: null, kind: '', problem: (e as Error).message };
+  }
+}
 if (live.bull) {
-  const ex = cfg.executorPrivateKey ? keyAddr(cfg.executorPrivateKey) : null;
-  add(ex ? 'PASS' : 'FAIL', 'executor key (stream arbiter)', ex ?? 'EXECUTOR_PRIVATE_KEY missing or invalid');
-  if (ex) roles.executor = ex;
+  const ex = signerAddr('EXECUTOR_SIGNER', cfg.executorSigner, cfg.executorPrivateKey, 'EXECUTOR_PRIVATE_KEY');
+  add(ex.addr ? 'PASS' : 'FAIL', 'executor signer (stream arbiter)', ex.addr ? `${ex.addr} (${ex.kind})` : ex.problem);
+  if (ex.kind === 'env') add('WARN', 'executor signer', 'EXECUTOR_SIGNER=env keeps the key in process memory: interim until a vault signer (Turnkey/KMS) is implemented');
+  if (cfg.executorSignerPrev) {
+    const pv = signerAddr('EXECUTOR_SIGNER_PREV', cfg.executorSignerPrev, cfg.executorPrevPrivateKey, 'EXECUTOR_PREV_PRIVATE_KEY');
+    add(pv.addr ? 'PASS' : 'FAIL', 'previous executor signer (rotation)', pv.addr ? `${pv.addr} (${pv.kind}): still pauses streams that name it as arbiter` : pv.problem);
+    if (pv.addr) roles.previousExecutor = pv.addr;
+  }
+  const exAddr = ex.addr;
+  if (exAddr) roles.executor = exAddr;
 }
 if (live.bull || live.x402) {
   const ok = isAddress(cfg.treasuryAddress) && !placeholder(cfg.treasuryAddress);
@@ -74,9 +94,9 @@ if (live.bull || live.x402) {
   if (ok) roles.treasury = cfg.treasuryAddress;
 }
 if (live.x402) {
-  const fa = cfg.x402.facilitatorKey ? keyAddr(cfg.x402.facilitatorKey) : null;
-  add(fa ? 'PASS' : 'FAIL', 'x402 facilitator key (settlement gas)', fa ?? 'X402_FACILITATOR_PRIVATE_KEY missing or invalid');
-  if (fa) roles.facilitator = fa;
+  const fa = signerAddr('X402_FACILITATOR_SIGNER', cfg.x402.facilitatorSigner, cfg.x402.facilitatorKey, 'X402_FACILITATOR_PRIVATE_KEY');
+  add(fa.addr ? 'PASS' : 'FAIL', 'x402 facilitator signer (settlement gas)', fa.addr ? `${fa.addr} (${fa.kind})` : fa.problem);
+  if (fa.addr) roles.facilitator = fa.addr;
 }
 if (live.akash) {
   const ok = isAddress(cfg.akash.payoutAddress) && !placeholder(cfg.akash.payoutAddress);
@@ -91,7 +111,7 @@ if (vOk) roles.attestaSeat = vAddrs[0]!; // the disclosed Attesta seat votes; it
 const entries = Object.entries(roles);
 const clash = entries.flatMap(([a, x], i) => entries.slice(i + 1).filter(([, y]) => sameAddr(x, y)).map(([b]) => `${a}=${b}`));
 if (entries.length > 1) add(clash.length ? 'FAIL' : 'PASS', 'wallet roles are distinct', clash.length ? `same wallet used for ${clash.join(', ')}` : entries.map(([k]) => k).join(', '));
-for (const [role, addr] of entries.filter(([r]) => r === 'executor' || r === 'facilitator')) {
+for (const [role, addr] of entries.filter(([r]) => r === 'executor' || r === 'previousExecutor' || r === 'facilitator')) {
   try {
     const bal = Number(formatEther(await reader.getBalance({ address: addr as Hex })));
     add(bal >= MIN_GAS_ETH ? 'PASS' : 'FAIL', `${role} gas balance`, `${bal} ETH on ${NETWORK.name} (need >= ${MIN_GAS_ETH}; it pays ${role === 'executor' ? 'pause/resume' : 'settlement'} gas)`);

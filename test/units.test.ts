@@ -91,6 +91,7 @@ const TREASURY = addr(k('41'));
 const liveCfg = (over: Record<string, unknown> = {}) => ({
   bullMode: 'http',
   executorPrivateKey: KEYS.exec,
+  executorSigner: 'env',
   treasuryAddress: TREASURY,
   verifierKeys: [KEYS.v1, KEYS.v2, KEYS.v3],
   sanctionsYenteUrl: 'https://yente.example',
@@ -145,14 +146,14 @@ test('http boot refuses executor == Attesta panel seat', () => {
 });
 
 test('X402_MODE=http requires a facilitator key that is its own wallet', () => {
-  assert.throws(() => boot({ x402: { mode: 'http', facilitatorKey: '' } }), noKeyIn(/X402_FACILITATOR_PRIVATE_KEY/));
-  assert.throws(() => boot({ x402: { mode: 'http', facilitatorKey: KEYS.exec } }), noKeyIn(/executor and x402 facilitator are the same address/));
-  assert.throws(() => boot({ x402: { mode: 'http', facilitatorKey: KEYS.v1 } }), noKeyIn(/Attesta panel seat and x402 facilitator are the same address/));
-  assert.throws(() => boot({ bullMode: 'fake', verifierKeys: [], x402: { mode: 'http', facilitatorKey: KEYS.fac }, treasuryAddress: '0x' + '0'.repeat(40) }), noKeyIn(/TREASURY_ADDRESS.*X402_MODE=http/));
+  assert.throws(() => boot({ x402: { mode: 'http', facilitatorSigner: 'env', facilitatorKey: '' } }), noKeyIn(/X402_FACILITATOR_PRIVATE_KEY/));
+  assert.throws(() => boot({ x402: { mode: 'http', facilitatorSigner: 'env', facilitatorKey: KEYS.exec } }), noKeyIn(/executor and x402 facilitator are the same address/));
+  assert.throws(() => boot({ x402: { mode: 'http', facilitatorSigner: 'env', facilitatorKey: KEYS.v1 } }), noKeyIn(/Attesta panel seat and x402 facilitator are the same address/));
+  assert.throws(() => boot({ bullMode: 'fake', verifierKeys: [], x402: { mode: 'http', facilitatorSigner: 'env', facilitatorKey: KEYS.fac }, treasuryAddress: '0x' + '0'.repeat(40) }), noKeyIn(/TREASURY_ADDRESS.*X402_MODE=http/));
 });
 
 test('a correct http config passes the boot checks without touching the network', () => {
-  const app = boot({ x402: { mode: 'http', facilitatorKey: KEYS.fac } });
+  const app = boot({ x402: { mode: 'http', facilitatorSigner: 'env', facilitatorKey: KEYS.fac } });
   assert.equal(app.cfg.bullMode, 'http');
 });
 

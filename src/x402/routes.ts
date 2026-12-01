@@ -17,6 +17,8 @@ import { H, X402, X402_VERSION, b64, unb64, type PaymentPayload, type PaymentReq
 export interface X402Config {
   mode: 'off' | 'fake' | 'http';
   facilitatorKey: string;
+  /** env | turnkey:<org>@<0xaddress> | aws-kms:<key>@<0xaddress>; required for X402_MODE=http */
+  facilitatorSigner: string;
   quotePriceUsdg: string;
   holdPriceUsdg: string;
   maxTimeoutSeconds: number;

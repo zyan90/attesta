@@ -4,8 +4,8 @@
 //
 // Verification order follows scheme_exact_evm.md (Permit2, Phase 3); settlement calls the canonical
 // x402ExactPermit2Proxy.settle from a dedicated gas wallet (never the executor or treasury).
-import { createPublicClient, createWalletClient, defineChain, http, parseAbi, verifyTypedData, type Hex } from 'viem';
-import { privateKeyToAccount } from 'viem/accounts';
+import { createPublicClient, defineChain, encodeFunctionData, http, parseAbi, verifyTypedData, type Hex } from 'viem';
+import { restrictSigner, type RemoteSigner } from '../settlement/signerPort.ts';
 import { LOCKED } from '../config.ts';
 import { sameAddr, type Clock } from '../lib/util.ts';
 import type { Store } from '../lib/store.ts';
@@ -53,12 +53,12 @@ function settleArgs(p: PaymentPayload) {
 
 export class HttpChain implements X402Chain {
   reader: ReturnType<typeof createPublicClient>;
-  wallet: ReturnType<typeof createWalletClient>;
-  constructor(rpcUrl: string, gasKey: string) {
-    if (!gasKey) throw new Error('X402_FACILITATOR_PRIVATE_KEY is required when X402_MODE=http (it pays settlement gas)');
+  signer: RemoteSigner;
+  constructor(rpcUrl: string, signer: RemoteSigner) {
     const chain = defineChain({ id: LOCKED.chainId, name: 'Robinhood Chain', nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [rpcUrl] } } });
     this.reader = createPublicClient({ chain, transport: http(rpcUrl) });
-    this.wallet = createWalletClient({ account: privateKeyToAccount(gasKey as Hex), chain, transport: http(rpcUrl) });
+    // the facilitator only ever calls the pinned x402 Permit2 proxy, never with ETH
+    this.signer = restrictSigner(signer, { to: [X402.proxy], label: 'x402 facilitator' });
   }
   private timeCache: { at: number; chainS: number } | null = null;
   async chainNow() {
@@ -88,8 +88,14 @@ export class HttpChain implements X402Chain {
   async settle(p: PaymentPayload) {
     const args = settleArgs(p);
     // simulate first: never broadcast a transfer that would revert
-    await this.reader.simulateContract({ address: X402.proxy as Hex, abi: proxyAbi, functionName: 'settle', args, account: this.wallet.account! });
-    const hash = await this.wallet.writeContract({ address: X402.proxy as Hex, abi: proxyAbi, functionName: 'settle', args, account: this.wallet.account!, chain: this.wallet.chain });
+    const from = this.signer.address as Hex;
+    await this.reader.simulateContract({ address: X402.proxy as Hex, abi: proxyAbi, functionName: 'settle', args, account: from });
+    const data = encodeFunctionData({ abi: proxyAbi, functionName: 'settle', args });
+    const gas = ((await this.reader.estimateGas({ account: from, to: X402.proxy as Hex, data, value: 0n })) * 12n) / 10n;
+    const f = await this.reader.estimateFeesPerGas();
+    const nonce = await this.reader.getTransactionCount({ address: from, blockTag: 'pending' });
+    const raw = await this.signer.signTransaction({ to: X402.proxy, data, value: 0n, nonce, gas, fees: { maxFeePerGas: f.maxFeePerGas!, maxPriorityFeePerGas: f.maxPriorityFeePerGas! }, chainId: LOCKED.chainId });
+    const hash = await this.reader.sendRawTransaction({ serializedTransaction: raw as Hex });
     try {
       const r = await this.reader.waitForTransactionReceipt({ hash, timeout: 60_000 });
       if (r.status !== 'success') throw Object.assign(new Error('settlement reverted'), { hash });

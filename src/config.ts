@@ -2,6 +2,8 @@
 // without a recorded product decision. PENDING values are defaults awaiting confirmation
 // and can be overridden by env.
 
+import { parseSignerSpec } from './settlement/signerPort.ts';
+
 /**
  * Deployment network (CHAIN_NETWORK). Mainnet is the product; the testnet exists so the on-chain
  * pieces that are deployed there (Permit2 + the x402 proxy) can be exercised with a test token
@@ -90,6 +92,12 @@ export interface Config {
   bullPartnerRef: string;
   rpcUrl: string;
   executorPrivateKey: string;
+  /** env | turnkey:<org>@<0xaddress> | aws-kms:<key>@<0xaddress> (signerPort.ts); required for BULL_MODE=http */
+  executorSigner: string;
+  /** the rotated-out executor: still signs pause/resume for streams that name it as arbiter */
+  executorSignerPrev: string;
+  /** key for EXECUTOR_SIGNER_PREV=env */
+  executorPrevPrivateKey: string;
   /** Panel seat keys, seat 0 = the disclosed Attesta seat. Exactly three when BULL_MODE=http. */
   verifierKeys: string[];
   executorAddress: string;
@@ -156,6 +164,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     x402: {
       mode: mode('X402_MODE', env.X402_MODE, ['off', 'fake', 'http'], 'off'),
       facilitatorKey: str(env.X402_FACILITATOR_PRIVATE_KEY, ''),
+      facilitatorSigner: str(env.X402_FACILITATOR_SIGNER, ''),
       quotePriceUsdg: str(env.X402_QUOTE_PRICE_USDG, '0.001'),
       holdPriceUsdg: str(env.X402_HOLD_PRICE_USDG, '0.05'),
       maxTimeoutSeconds: num(env.X402_MAX_TIMEOUT_SECONDS, 60),
@@ -169,6 +178,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     bullPartnerRef: str(env.BULL_PARTNER_REF, ''),
     rpcUrl: str(env.ROBINHOOD_RPC_URL, NETWORK.rpc),
     executorPrivateKey: str(env.EXECUTOR_PRIVATE_KEY, ''),
+    executorSigner: str(env.EXECUTOR_SIGNER, ''),
+    executorSignerPrev: str(env.EXECUTOR_SIGNER_PREV, ''),
+    executorPrevPrivateKey: str(env.EXECUTOR_PREV_PRIVATE_KEY, ''),
     verifierKeys: list(env.VERIFIER_KEYS),
     executorAddress: str(env.EXECUTOR_ADDRESS, '0x000000000000000000000000000000000000E1EC'),
     treasuryAddress: str(env.TREASURY_ADDRESS, '0x000000000000000000000000000000000000A77E'),
@@ -224,7 +236,14 @@ function validate(cfg: Config): Config {
   // key formats only; which keys a mode requires is enforced at boot (app.ts). Never echo key values.
   const key = /^0x[0-9a-fA-F]{64}$/;
   if (cfg.verifierKeys.some((k) => !key.test(k))) fail('VERIFIER_KEYS must be comma-separated 0x private keys (64 hex characters each)');
-  for (const [k, v] of Object.entries({ EXECUTOR_PRIVATE_KEY: cfg.executorPrivateKey, X402_FACILITATOR_PRIVATE_KEY: cfg.x402.facilitatorKey, AKASH_AGENT_KEY: cfg.akash.agentKey })) {
+  for (const [k, v] of Object.entries({ EXECUTOR_SIGNER: cfg.executorSigner, EXECUTOR_SIGNER_PREV: cfg.executorSignerPrev, X402_FACILITATOR_SIGNER: cfg.x402.facilitatorSigner })) {
+    try {
+      parseSignerSpec(k, v);
+    } catch (e) {
+      fail((e as Error).message);
+    }
+  }
+  for (const [k, v] of Object.entries({ EXECUTOR_PRIVATE_KEY: cfg.executorPrivateKey, EXECUTOR_PREV_PRIVATE_KEY: cfg.executorPrevPrivateKey, X402_FACILITATOR_PRIVATE_KEY: cfg.x402.facilitatorKey, AKASH_AGENT_KEY: cfg.akash.agentKey })) {
     if (v && !key.test(v)) fail(`${k} must be a 0x private key (64 hex characters)`);
   }
   return cfg;

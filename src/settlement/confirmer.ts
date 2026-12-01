@@ -22,6 +22,8 @@ export interface Receipt {
 export interface Tracked {
   kind: 'pause' | 'resume';
   streamId: string;
+  /** the signing wallet (current executor, or the previous one during a rotation) */
+  from: string;
   nonce: number;
   fees: Fees;
   hashes: string[];
@@ -44,7 +46,8 @@ export interface TxOutcome {
 }
 
 export interface ConfirmerDeps {
-  ledger: NonceLedger;
+  /** nonce ledger of the wallet that signed */
+  ledger: (from: string) => NonceLedger;
   now: () => number;
   receipt(hash: string): Promise<Receipt | null>;
   /** Re-sign the tracked transaction at its nonce with these fees and broadcast it; returns the new hash. */
@@ -126,7 +129,7 @@ export class Confirmer {
       }
       if (mined) {
         this.pending.delete(t.streamId);
-        this.d.ledger.mark(t.nonce, 'mined');
+        this.d.ledger(t.from).mark(t.nonce, 'mined');
         const ok = mined.r.status === 'success';
         this.emit({ kind: t.kind, streamId: t.streamId, nonce: t.nonce, ok, late: t.deadlineMissed, hash: mined.hash, final: true, ...(ok ? {} : { reason: `${t.kind} ${mined.hash} reverted on chain` }) });
         continue;

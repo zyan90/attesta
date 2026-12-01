@@ -191,6 +191,7 @@ const live = (over: Record<string, unknown> = {}) =>
     cfg: {
       bullMode: 'http',
       executorPrivateKey: k('11'),
+      executorSigner: 'env',
       treasuryAddress: signerFromKey(k('41')).address,
       verifierKeys: [k('21'), k('22'), k('23')],
       sanctionsYenteUrl: 'https://yente.example',
@@ -209,7 +210,7 @@ test('BULL_MODE=http refuses to start without SANCTIONS_YENTE_URL', () => {
 test('live boot refuses TRUSTED_EDGE=none and an empty BLOCKED_COUNTRIES', () => {
   assert.throws(() => live({ trustedEdge: 'none' }), /requires TRUSTED_EDGE=cloudflare/);
   assert.throws(() => live({ blockedCountries: [] }), /requires BLOCKED_COUNTRIES/);
-  assert.throws(() => live({ bullMode: 'fake', verifierKeys: [], x402: { mode: 'http', facilitatorKey: k('31') }, sanctionsYenteUrl: '' }), /X402_MODE=http requires SANCTIONS_YENTE_URL/);
+  assert.throws(() => live({ bullMode: 'fake', verifierKeys: [], x402: { mode: 'http', facilitatorSigner: 'env', facilitatorKey: k('31') }, sanctionsYenteUrl: '' }), /X402_MODE=http requires SANCTIONS_YENTE_URL/);
   assert.equal(live().cfg.trustedEdge, 'cloudflare');
 });
 

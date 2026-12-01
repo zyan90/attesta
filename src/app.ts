@@ -8,7 +8,8 @@ import { HttpBull, type BullClient } from './settlement/bull.ts';
 import { FakeBull } from './settlement/fakeBull.ts';
 import { ChainExecutor, FakeExecutor, type Executor } from './settlement/executor.ts';
 import { Panel } from './trust/panel.ts';
-import { isPrivateKey, signerFromKey } from './trust/signing.ts';
+import { isPrivateKey } from './trust/signing.ts';
+import { isVaultSpec, parseSignerSpec, signerFromSpec, type RemoteSigner } from './settlement/signerPort.ts';
 import { DenylistSource, LayeredSource, screenWallet } from './trust/screening.ts';
 import { YenteSource } from './trust/yente.ts';
 import { AkashAdapter } from './adapters/akash/adapter.ts';
@@ -50,6 +51,18 @@ async function checkClock(rpcUrl: string, clock: Clock) {
   }
 }
 
+/**
+ * A live transaction signer from its setting. Missing setting, missing key for `env`, or a vault
+ * signer that is not implemented yet all refuse the boot. Messages name variables, never values.
+ */
+function liveSigner(mode: string, name: string, spec: string, envKey: string, keyName: string, role: string): RemoteSigner {
+  const parsed = parseSignerSpec(name, spec);
+  if (!parsed) throw new Error(`${mode}=http requires ${name} (${role}): env as the interim with ${keyName}, later turnkey:<organizationId>@<0xaddress> or aws-kms:<keyId>@<0xaddress>`);
+  if (parsed.kind === 'env' && !isPrivateKey(envKey)) throw new Error(`${name}=env requires ${keyName} (${role})`);
+  if (isVaultSpec(parsed)) throw new Error(`${name}=${parsed.kind}:... is not implemented yet; use ${name}=env with ${keyName} as the interim`);
+  return signerFromSpec(parsed, envKey, keyName);
+}
+
 type CfgOverride = Partial<Omit<Config, 'akash' | 'x402'>> & { akash?: Partial<Config['akash']>; x402?: Partial<Config['x402']> };
 
 export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: string; log?: (m: string, x?: unknown) => void; onAlert?: (a: Alert) => void } = {}): App {
@@ -67,8 +80,10 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
   if (httpBull && cfg.verifierKeys.length !== LOCKED.panel.size) {
     throw new Error(`BULL_MODE=http requires VERIFIER_KEYS: exactly ${LOCKED.panel.size} 0x private keys, one per panel seat (the first is the disclosed Attesta seat); got ${cfg.verifierKeys.length}`);
   }
-  if (httpBull && !isPrivateKey(cfg.executorPrivateKey)) throw new Error('BULL_MODE=http requires EXECUTOR_PRIVATE_KEY (the stream arbiter)');
-  if (httpX402 && !isPrivateKey(cfg.x402.facilitatorKey)) throw new Error('X402_MODE=http requires X402_FACILITATOR_PRIVATE_KEY (pays settlement gas)');
+  // production transaction signers (signerPort.ts): declared explicitly; env is the interim in-process key
+  const execSigner = httpBull ? liveSigner('BULL_MODE', 'EXECUTOR_SIGNER', cfg.executorSigner, cfg.executorPrivateKey, 'EXECUTOR_PRIVATE_KEY', 'the stream arbiter') : null;
+  const prevSigner = httpBull && cfg.executorSignerPrev ? liveSigner('BULL_MODE', 'EXECUTOR_SIGNER_PREV', cfg.executorSignerPrev, cfg.executorPrevPrivateKey, 'EXECUTOR_PREV_PRIVATE_KEY', 'the previous arbiter, kept for in-flight streams') : null;
+  const facSigner = httpX402 ? liveSigner('X402_MODE', 'X402_FACILITATOR_SIGNER', cfg.x402.facilitatorSigner, cfg.x402.facilitatorKey, 'X402_FACILITATOR_PRIVATE_KEY', 'pays settlement gas') : null;
   if ((httpBull || httpX402) && zeroAddr(cfg.treasuryAddress)) throw new Error(`TREASURY_ADDRESS must be a real, non-zero wallet when ${httpBull ? 'BULL_MODE' : 'X402_MODE'}=http`);
   if (cfg.akash.mode === 'http' && !isPrivateKey(cfg.akash.agentKey)) throw new Error('AKASH_MODE=http requires AKASH_AGENT_KEY (signs Akash lease attestations and meters)');
   if (cfg.bullPartnerRef && !isAddress(cfg.bullPartnerRef)) throw new Error('BULL_PARTNER_REF must be a 0x address');
@@ -85,16 +100,17 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
     () => clock.now(),
   );
 
-  const executorAddress = httpBull ? signerFromKey(cfg.executorPrivateKey).address : cfg.executorAddress;
+  const executorAddress = execSigner ? execSigner.address : cfg.executorAddress;
   // generated seat keys only in fake mode: live receipts need panel identities that survive restarts
   const panel = new Panel(cfg.verifierKeys, { allowEphemeral: !httpBull });
   // every money role is a different wallet: executor (arbiter), treasury (payee), facilitator (gas), Attesta seat (voter)
   const roles: [string, string][] = [
     ['executor', executorAddress],
+    ...(prevSigner ? ([['previous executor', prevSigner.address]] as [string, string][]) : []),
     ['treasury', cfg.treasuryAddress],
     ['Attesta panel seat', panel.seats[0]!.signer.address],
   ];
-  if (httpX402) roles.push(['x402 facilitator', signerFromKey(cfg.x402.facilitatorKey).address]);
+  if (facSigner) roles.push(['x402 facilitator', facSigner.address]);
   for (let i = 0; i < roles.length; i++) {
     for (let j = i + 1; j < roles.length; j++) {
       if (sameAddr(roles[i]![1], roles[j]![1])) throw new Error(`wallet roles must be different wallets: ${roles[i]![0]} and ${roles[j]![0]} are the same address`);
@@ -107,7 +123,7 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
   if (httpBull) {
     bull = new HttpBull(cfg.bullApiBase, cfg.bullPartnerRef);
     // nonces live in the store: a restart never reuses one
-    executor = new ChainExecutor(cfg, bull, store, { clock, ...(opts.log ? { log: (m: string) => opts.log!(m) } : {}) });
+    executor = new ChainExecutor({ current: execSigner!, ...(prevSigner ? { previous: prevSigner } : {}) }, bull, store, { rpcUrl: cfg.rpcUrl, clock, ...(opts.log ? { log: (m: string) => opts.log!(m) } : {}) });
   } else {
     fakeBull = new FakeBull(clock);
     bull = fakeBull;
@@ -139,7 +155,7 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
   if (cfg.x402.mode !== 'off') {
     let chain: X402Chain;
     if (cfg.x402.mode === 'http') {
-      chain = new HttpChain(cfg.rpcUrl, cfg.x402.facilitatorKey);
+      chain = new HttpChain(cfg.rpcUrl, facSigner!);
     } else {
       x402Chain = new FakeChain();
       chain = x402Chain;

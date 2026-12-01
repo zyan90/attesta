@@ -3,72 +3,20 @@
 // persisted nonces, and safe-send kept on every copy.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { keccak256, parseTransaction, type Hex } from 'viem';
+import { keccak256, type Hex } from 'viem';
+import { FakeRpc, type Sent } from './fakeRpc.ts';
 import { world, launch, type World } from './helpers.ts';
 import { LOCKED } from '../src/config.ts';
-import { ChainExecutor, type ExecRpc } from '../src/settlement/executor.ts';
+import { ChainExecutor } from '../src/settlement/executor.ts';
 import { NonceLedger } from '../src/settlement/nonces.ts';
 import { bumped } from '../src/settlement/confirmer.ts';
+import { EnvHexSigner } from '../src/settlement/signerPort.ts';
 import { Store } from '../src/lib/store.ts';
 import { signerFromKey } from '../src/trust/signing.ts';
 import type { Alert } from '../src/engine/market.ts';
 
 const EXEC_KEY = `0x${'5a'.repeat(32)}`;
 const EXEC = signerFromKey(EXEC_KEY).address;
-
-interface Sent {
-  hash: string;
-  nonce: number;
-  maxFee: bigint;
-  at: number;
-  to: string;
-  value: bigint;
-}
-
-/** A chain whose miner we control: `mineAfterMs(tx, copyIndex)` = ms after broadcast, or null = never. */
-class FakeRpc implements ExecRpc {
-  chainId = LOCKED.chainId;
-  sent: Sent[] = [];
-  mined = new Set<number>(); // nonces
-  now: () => number;
-  mineAfterMs: (s: Sent, copy: number) => number | null;
-  onMined: (s: Sent) => void;
-  constructor(now: () => number, mineAfterMs: (s: Sent, copy: number) => number | null, onMined: (s: Sent) => void = () => {}) {
-    this.now = now;
-    this.mineAfterMs = mineAfterMs;
-    this.onMined = onMined;
-  }
-  async pendingNonce() {
-    return this.sent.reduce((m, s) => Math.max(m, s.nonce + 1), 0);
-  }
-  async minedNonce() {
-    return this.mined.size ? Math.max(...this.mined) + 1 : 0;
-  }
-  async fees() {
-    return { maxFeePerGas: 100n, maxPriorityFeePerGas: 10n };
-  }
-  async estimateGas() {
-    return 100_000n;
-  }
-  async sendRaw(raw: string) {
-    const t = parseTransaction(raw as Hex);
-    const s: Sent = { hash: keccak256(raw as Hex), nonce: t.nonce!, maxFee: t.maxFeePerGas!, at: this.now(), to: t.to!, value: t.value ?? 0n };
-    if (!this.sent.some((x) => x.hash === s.hash)) this.sent.push(s);
-    return s.hash;
-  }
-  async receipt(hash: string) {
-    const s = this.sent.find((x) => x.hash === hash);
-    if (!s) return null;
-    const copies = this.sent.filter((x) => x.nonce === s.nonce);
-    if (this.mined.has(s.nonce)) return (s as any).won ? { status: 'success' as const } : null;
-    const after = this.mineAfterMs(s, copies.indexOf(s));
-    if (after === null || this.now() - s.at < after) return null;
-    this.mined.add(s.nonce);
-    (s as any).won = true;
-    this.onMined(s);
-    return { status: 'success' as const };
-  }
-}
 
 /** A launched, streaming job on a world whose executor is a real ChainExecutor over FakeRpc. */
 async function streamingJob(mineAfterMs: (s: Sent, copy: number) => number | null) {
@@ -90,11 +38,11 @@ async function streamingJob(mineAfterMs: (s: Sent, copy: number) => number | nul
     () => w.clock.now(),
     mineAfterMs,
     (s) => {
-      const purpose = exec.ledger.get(s.nonce)?.purpose ?? '';
+      const purpose = exec.ledger(s.from).get(s.nonce)?.purpose ?? '';
       if (purpose.startsWith('pause:')) w.bull.pause(purpose.slice(6), EXEC);
     },
   );
-  exec = new ChainExecutor({ ...w.app.cfg, executorPrivateKey: EXEC_KEY }, bull, w.app.market.d.store, { rpc, clock: w.clock });
+  exec = new ChainExecutor({ current: new EnvHexSigner(EXEC_KEY) }, bull, w.app.market.d.store, { rpc, clock: w.clock });
   w.app.market.bindExecutor(exec);
   const alerts: Alert[] = [];
   w.app.market.d.onAlert = (a) => alerts.push(a);
@@ -209,10 +157,10 @@ test('recovery re-broadcasts recorded transactions and fills reserved-but-unsign
   const { w, prov, exec, rpc } = await streamingJob(() => null);
   try {
     await prov.client.providers.heartbeat([{ node_id: prov.nodeId, available: false }]); // leaves signed, unmined pauses
-    const unmined = exec.ledger.open().filter((e) => e.raws.length);
+    const unmined = exec.ledger().open().filter((e) => e.raws.length);
     assert.ok(unmined.length >= 1);
     // simulate a crash right after reserving a nonce (nothing signed or sent)
-    const n = await exec.ledger.reserve('pause:999', () => rpc.pendingNonce());
+    const n = await exec.ledger().reserve('pause:999', () => rpc.pendingNonce(EXEC));
     const before = rpc.sent.length;
     const resent: string[] = [];
     const send = rpc.sendRaw.bind(rpc);
@@ -223,7 +171,7 @@ test('recovery re-broadcasts recorded transactions and fills reserved-but-unsign
     assert.ok(fill, 'the gap nonce was used');
     assert.equal(fill.to.toLowerCase(), EXEC.toLowerCase(), 'a self-transfer');
     assert.equal(fill.value, 0n, 'moving nothing');
-    assert.equal(exec.ledger.get(n)!.state, 'replaced_gap');
+    assert.equal(exec.ledger().get(n)!.state, 'replaced_gap');
   } finally {
     await w.close();
   }
@@ -233,7 +181,7 @@ test('safe-send is kept: wrong target, ETH value or a foreign arbiter is refused
   const store = new Store(':memory:');
   const rpc = new FakeRpc(Date.now, () => 0);
   const base = { id: '1', arbiter: EXEC, pauseTransaction: { to: LOCKED.bull.stream, data: '0x8456cb59', value: '0' } };
-  const mk = (s: any) => new ChainExecutor({ executorPrivateKey: EXEC_KEY, rpcUrl: 'http://unused' } as any, { getStream: async () => s } as any, store, { rpc });
+  const mk = (s: any) => new ChainExecutor({ current: new EnvHexSigner(EXEC_KEY) }, { getStream: async () => s } as any, store, { rpc });
   await assert.rejects(mk({ ...base, pauseTransaction: { ...base.pauseTransaction, to: '0x000000000000000000000000000000000000dEaD' } }).pause('1'), /not the pinned Streams contract/);
   await assert.rejects(mk({ ...base, pauseTransaction: { ...base.pauseTransaction, value: '1' } }).pause('1'), /carries ETH/);
   await assert.rejects(mk({ ...base, arbiter: '0x000000000000000000000000000000000000dEaD' }).pause('1'), /not the arbiter/);

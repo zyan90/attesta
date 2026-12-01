@@ -7,10 +7,11 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { loadConfig } from '../src/config.ts';
 import { X402, createPaymentPayload, type PaymentRequired } from '../src/x402/protocol.ts';
 import { HttpChain } from '../src/x402/facilitator.ts';
+import { EnvHexSigner } from '../src/settlement/signerPort.ts';
 
 const cfg = loadConfig();
 const payer = privateKeyToAccount(generatePrivateKey());
-const chain = new HttpChain(cfg.rpcUrl, generatePrivateKey()); // throwaway gas key: never funded, never used to send
+const chain = new HttpChain(cfg.rpcUrl, new EnvHexSigner(generatePrivateKey())); // throwaway gas key: never funded, never used to send
 console.log('payer (throwaway)', payer.address);
 console.log('USDG balance', await chain.balanceOf(X402.asset, payer.address));
 console.log('Permit2 allowance', await chain.allowance(X402.asset, payer.address, X402.permit2));
