@@ -111,7 +111,7 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
   if (httpBull || httpX402) {
     const m = httpBull ? 'BULL_MODE' : 'X402_MODE';
     if (!cfg.sanctionsYenteUrl) throw new Error(`${m}=http requires SANCTIONS_YENTE_URL (OpenSanctions yente) for fail-closed wallet screening`);
-    if (cfg.trustedEdge !== 'cloudflare') throw new Error(`${m}=http requires TRUSTED_EDGE=cloudflare (country is read only from CF-IPCountry on Cloudflare IPs)`);
+    if (cfg.trustedEdge !== 'cloudflare' && !cfg.testnetUntrustedEdge) throw new Error(`${m}=http requires TRUSTED_EDGE=cloudflare (country is read only from CF-IPCountry on Cloudflare IPs)`);
     if (!cfg.blockedCountries.length) throw new Error(`${m}=http requires BLOCKED_COUNTRIES (the operator's geo policy, ISO codes)`);
   }
   const obs = opts.obs ?? new Observability({ ...(cfg.sentryDsn ? { sentryDsn: cfg.sentryDsn } : {}), write: () => {} });

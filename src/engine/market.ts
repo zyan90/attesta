@@ -601,6 +601,8 @@ export class Market {
 
   /** Live money modes: an unknown request country is blocked, not waved through. */
   get strictGeo() {
+    // a local testnet run without Cloudflare has no trusted country at all (TESTNET_LOCAL_UNTRUSTED_EDGE)
+    if (this.d.cfg.testnetUntrustedEdge) return false;
     return this.d.cfg.bullMode === 'http' || this.d.cfg.x402.mode === 'http';
   }
 
