@@ -4,9 +4,9 @@
 //   attesta           API, public behind Cloudflare      node src/main.ts            railway.toml
 //   attesta-worker    worker, private, opens no port     node src/worker-main.ts     railway.worker.toml
 //   attesta-indexer   Ponder index, private              Dockerfile.indexer          railway.indexer.toml
-//   verifier-0        Attesta's verifier seat, private   node daemons/verifier.ts    (Dockerfile.verifier)
+//   verifier-0        Attesta's verifier seat, private   node daemons/verifier.ts    (same Dockerfile)
 //   Postgres          Railway plugin                     -                           -
-// Seats 1 and 2 are run by independent operators outside this project (docs/verifier-operator.md).
+// Seats 1 and 2 are run by independent operators outside this project (their URLs and addresses go in VERIFIER_URLS).
 
 export type RailwayService = 'attesta' | 'attesta-worker' | 'attesta-indexer' | 'verifier-0';
 
@@ -61,7 +61,7 @@ export const RAILWAY_SERVICES: Record<RailwayService, { role: string; start: str
   },
   'verifier-0': {
     role: "Attesta's disclosed verifier seat",
-    start: 'node daemons/verifier.ts (Dockerfile.verifier)',
+    start: 'node daemons/verifier.ts (same Dockerfile as the API)',
     publicDomain: false,
     vars: [
       { name: 'VERIFIER_SEAT', value: '0' },

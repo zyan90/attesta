@@ -74,7 +74,7 @@ Start: Dockerfile.indexer (railway.indexer.toml). Public domain: **no** (private
 
 ### `verifier-0`: Attesta's disclosed verifier seat
 
-Start: node daemons/verifier.ts (Dockerfile.verifier). Public domain: **no** (private network only).
+Start: node daemons/verifier.ts (same Dockerfile as the API). Public domain: **no** (private network only).
 
 | Variable | Value |
 |---|---|
