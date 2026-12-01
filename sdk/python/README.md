@@ -3,8 +3,11 @@
 Python client for Attesta: attested H100/H200 GPU time, paid in USDG on Robinhood Chain. Same objects as the TypeScript SDK; sync `Client` and async `AsyncClient`. Responses are typed pydantic models; amounts are decimal strings.
 
 ```sh
-pip install "attesta[wallet]"   # wallet extra = sign-in + x402 payments (eth-account)
+# wallet extra = sign-in + x402 payments (eth-account)
+pip install "attesta[wallet] @ git+https://github.com/zyan90/attesta#subdirectory=sdk/python"
 ```
+
+Install from this repository, as above. The name `attesta` on PyPI belongs to someone else: never `pip install attesta` from PyPI.
 
 ```python
 from attesta import Client, Wallet
