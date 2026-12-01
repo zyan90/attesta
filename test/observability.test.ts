@@ -156,9 +156,15 @@ test('live boot refuses a CORS wildcard', () => {
 // ---- durable rate limits
 test('the free-tier limit is enforced across two API instances sharing one database', async () => {
   const shared = process.env.TEST_DATABASE_URL ? memoryStore() : new SqliteStore(':memory:');
-  const a = await world({ freeRequestsPerMinute: 3 }, { store: shared });
-  const b = await world({ freeRequestsPerMinute: 3 }, { store: shared });
+  const a = await world({}, { store: shared });
+  const b = await world({}, { store: shared });
   try {
+    // sign-ins count against the same budget, so set up both worlds first, then lower the limit to 3
+    // and start a fresh minute
+    a.app.cfg.freeRequestsPerMinute = 3;
+    b.app.cfg.freeRequestsPerMinute = 3;
+    a.clock.advance(61);
+    b.clock.advance(61);
     const statuses = [];
     for (const w of [a, b, a]) statuses.push((await fetch(`${w.url}/v1/offers`)).status);
     assert.deepEqual(statuses, [200, 200, 200]);

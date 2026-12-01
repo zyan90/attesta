@@ -105,8 +105,9 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
   add('GET', '/v1/credits/:wallet', ({ params }) => m.credits(params.wallet!));
 
   // ---------------------------------------------------------------- sign-in with wallet
-  add('POST', '/v1/auth/challenge', ({ body }) => m.challenge(body?.wallet, body?.role === 'provider' ? 'provider' : 'buyer'));
-  add('POST', '/v1/auth/login', ({ body }) => m.login(body?.nonce, body?.signature, body?.label), { status: 201 });
+  // unauthenticated and each challenge is stored: counted against the same per-client budget as the free endpoints
+  add('POST', '/v1/auth/challenge', ({ body }) => m.challenge(body?.wallet, body?.role === 'provider' ? 'provider' : 'buyer'), { limited: true });
+  add('POST', '/v1/auth/login', ({ body }) => m.login(body?.nonce, body?.signature, body?.label), { status: 201, limited: true });
 
   // ---------------------------------------------------------------- buyer spend path (preview mandatory)
   add('POST', '/v1/spend/preview', async ({ body, caller }) => previewView(await m.preview(caller(), body ?? {})), { status: 201, idem: true });

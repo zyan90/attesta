@@ -191,9 +191,14 @@ test('discovery lists the paid resources in the spec shape', async () => {
 });
 
 test('free quotes are rate-limited and point to the paid endpoint', async () => {
-  const w = await x402World({ freeRequestsPerMinute: 3 });
+  const w = await x402World({});
   try {
-    await w.addProvider();
+    const prov = await w.addProvider();
+    // sign-ins count against the free-tier budget: set up first, then lower the limit and start a fresh
+    // minute with the provider still live
+    w.app.cfg.freeRequestsPerMinute = 3;
+    w.clock.advance(61);
+    await prov.client.providers.heartbeat([{ node_id: prov.nodeId, available: true }]);
     const codes: number[] = [];
     for (let i = 0; i < 5; i++) codes.push((await fetch(`${w.url}/v1/quotes`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(QUOTE) })).status);
     assert.deepEqual(codes, [201, 201, 201, 429, 429]);

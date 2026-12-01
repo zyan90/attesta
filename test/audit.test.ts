@@ -146,9 +146,14 @@ test('the free tier is per client: two clients behind the same proxy do not shar
 });
 
 test('MCP search_offers and create_quote share the free-tier limit (no bypass)', async () => {
-  const w = await world({ freeRequestsPerMinute: 2 });
+  const w = await world({});
   try {
-    await w.addProvider();
+    const prov = await w.addProvider();
+    // sign-ins count against the free-tier budget: set up first, then lower the limit and start a fresh
+    // minute with the provider still live
+    w.app.cfg.freeRequestsPerMinute = 2;
+    w.clock.advance(61);
+    await prov.client.providers.heartbeat([{ node_id: prov.nodeId, available: true }]);
     const client = new Client({ name: 'limit-test', version: '1.0.0' });
     await client.connect(new StreamableHTTPClientTransport(new URL(`${w.url}/mcp`)));
     const call = async (name: string, args: Record<string, unknown>) => {
