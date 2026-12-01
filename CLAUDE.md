@@ -10,7 +10,7 @@ Attesta (zyan90/attesta) is an onchain-first H100/H200 marketplace on Robinhood 
 - Trust classes: aggregated, bonded_attested, confidential
 - 2-of-3 verifier panel, one seat openly held by Attesta
 - Token: deferred, do not implement, never a payment coin
-- H100/H200 only. No RunPod listing until written reseller consent is in the repo
+- H100/H200 only. Supply is direct hosts and Akash only
 - Pending defaults (configurable, don't silently change): bonds $500 / $2,000 / $5,000 confidential, INTERVAL_SECONDS=900, MIN_JOB_USDG=10, proprietary license
 
 ## Hard rules

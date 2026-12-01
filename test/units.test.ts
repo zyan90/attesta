@@ -20,7 +20,6 @@ test('money: whole-unit strings <-> atomic, fee rounding up', () => {
 test('take rate is locked: 3% bonded/attested direct, 5% otherwise', () => {
   assert.equal(takeBps('direct', 'bonded_attested'), 300);
   assert.equal(takeBps('direct', 'confidential'), 300);
-  assert.equal(takeBps('runpod', 'aggregated'), 500);
   assert.equal(takeBps('akash', 'aggregated'), 500);
 });
 

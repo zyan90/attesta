@@ -85,4 +85,4 @@ test            acceptance + unit tests
 
 ## Not in this MVP
 
-RunPod adapter (needs written reseller consent), confidential-class evidence verification (TDX/SEV-SNP/NVIDIA CC verifier plugin), Ponder indexer (funding is confirmed by reading the stream through Bull), independent verifier operators, Postgres. License: proprietary (see `LICENSE`).
+Confidential-class evidence verification (TDX/SEV-SNP/NVIDIA CC verifier plugin) and independent verifier operators. License: proprietary (see `LICENSE`).

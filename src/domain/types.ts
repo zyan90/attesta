@@ -1,6 +1,6 @@
 export type Sku = 'H100' | 'H200';
 export type TrustClass = 'aggregated' | 'bonded_attested' | 'confidential';
-export type Source = 'direct' | 'runpod' | 'akash';
+export type Source = 'direct' | 'akash';
 
 export interface AttestationRecord {
   hash: string;
