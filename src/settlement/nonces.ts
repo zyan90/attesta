@@ -47,13 +47,21 @@ export class NonceLedger {
     return run;
   }
 
-  /** Reserve the next nonce: max(our persisted next, the chain's pending count). Persisted before return. */
+  /**
+   * Reserve the next nonce: max(the persisted next, the chain's pending count). The head is advanced
+   * with an atomic read-modify-write (row-locked on Postgres), so the API and worker processes, which
+   * both sign for the executor wallet, can never take the same nonce. Persisted before return.
+   */
   reserve(purpose: string, chainPending: () => Promise<number>): Promise<number> {
     return this.serial(async () => {
-      const head = this.store.get<Head>(COLL, this.headId());
-      const onChain = await chainPending();
-      const nonce = Math.max(head?.next ?? 0, onChain);
-      this.store.put<Head>(COLL, { id: this.headId(), next: nonce + 1 });
+      const onChain = await chainPending(); // no database lock is held across this network call
+      this.store.create<Head>(COLL, { id: this.headId(), next: 0 });
+      let nonce = -1;
+      this.store.update<Head>(COLL, this.headId(), (h) => {
+        nonce = Math.max(h.next, onChain);
+        h.next = nonce + 1;
+      });
+      if (nonce < 0) throw new Error('executor nonce head missing');
       this.store.put<NonceEntry>(COLL, { id: `${this.address}:${nonce}`, address: this.address, nonce, purpose, state: 'reserved', raws: [], reservedAt: this.now() });
       return nonce;
     });

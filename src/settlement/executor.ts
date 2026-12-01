@@ -212,7 +212,12 @@ export class ChainExecutor implements Executor {
    * fill nonces that were reserved but never signed with a 0-value self-transfer (no data), so a
    * crash between reserve and sign cannot block every later pause. A nonce is never handed out twice.
    */
-  async recover(log: (m: string) => void = () => {}) {
+  async recover(log: (m: string) => void = () => {}, opts: { staleMs?: number } = {}) {
+    // staleMs: another live process (the API) may hold a nonce it reserved a moment ago and is about to
+    // sign. Only entries untouched this long are re-sent or filled (the worker leader uses 60 s);
+    // 0 = everything (a single process restarting after a crash).
+    const staleMs = opts.staleMs ?? 0;
+    const now = this.clock.now();
     for (const signer of this.signers) {
       const ledger = this.ledger(signer.address);
       const mined = await this.rpc.minedNonce(signer.address);
@@ -222,6 +227,7 @@ export class ChainExecutor implements Executor {
           continue;
         }
         const last = e.raws.at(-1);
+        if (now - (last?.at ?? e.reservedAt) < staleMs) continue; // fresh: its own process is on it
         if (last) {
           try {
             await this.rpc.sendRaw(last.raw);
