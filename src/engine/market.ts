@@ -20,6 +20,7 @@ import type {
 } from '../domain/types.ts';
 import { verifyFundedStream, type BullClient, type BullStream } from '../settlement/bull.ts';
 import type { Executor } from '../settlement/executor.ts';
+import type { TxOutcome } from '../settlement/confirmer.ts';
 import { checkAttestation, type AttestationReport } from '../trust/attestation.ts';
 import { checkMeter, meterHash } from '../trust/metering.ts';
 import { PANEL_DISCLOSURE, type Panel } from '../trust/panel.ts';
@@ -38,6 +39,17 @@ export interface Deps {
   panel: Panel;
   sanctions: SanctionsSource;
   log?: (msg: string, extra?: unknown) => void;
+  /** Operator paging hook (Sev-0: a stream that should be paused may still be vesting). */
+  onAlert?: (a: Alert) => void;
+}
+
+export interface Alert {
+  severity: 'sev0';
+  kind: 'pause_failed' | 'pause_broadcast_failed';
+  job_id: string;
+  stream_id: string;
+  message: string;
+  at_utc: string;
 }
 
 export interface Caller {
@@ -49,6 +61,50 @@ export class Market {
   d: Deps;
   constructor(d: Deps) {
     this.d = d;
+    this.bindExecutor(d.executor);
+  }
+
+  /** Use this executor and listen for its pause outcomes (mined, late, or not mined in time). */
+  bindExecutor(e: Executor) {
+    this.d.executor = e;
+    e.onOutcome?.((o) => {
+      if (e !== this.d.executor) return;
+      void this.pauseOutcome(o).catch((err) => this.log(`pause outcome for ${o.streamId} failed: ${(err as Error).message}`));
+    });
+  }
+
+  /** Sev-0: logged, kept in the audit log, and sent to the onAlert hook. */
+  alert(a: Omit<Alert, 'severity' | 'at_utc'>) {
+    const full: Alert = { severity: 'sev0', ...a, at_utc: new Date(this.now).toISOString() };
+    this.log(`SEV0 ${a.kind} for stream ${a.stream_id} on ${a.job_id}: ${a.message}`);
+    this.d.store.audit('executor', 'alert.sev0', a.job_id, full);
+    try {
+      this.d.onAlert?.(full);
+    } catch (e) {
+      this.log(`onAlert hook failed: ${(e as Error).message}`);
+    }
+  }
+
+  private async pauseOutcome(o: TxOutcome) {
+    if (o.kind !== 'pause') return;
+    const owner = this.d.store.list<Job>(C.jobs, (j) => j.streams.some((s) => s.streamId === o.streamId))[0];
+    if (!owner) return;
+    await this.locked(`job:${owner.id}`, async () => {
+      const job = this.getJobDoc(owner.id);
+      const s = job.streams.find((x) => x.streamId === o.streamId);
+      if (!s) return;
+      if (o.ok) {
+        this.d.store.audit('executor', o.late ? 'stream.pause_confirmed_late' : 'stream.pause_confirmed', job.id, { stream: o.streamId, tx: o.hash, nonce: o.nonce });
+        if (o.late) this.log(`pause for stream ${o.streamId} on ${job.id} was mined late (${o.hash})`);
+        if (s.status === 'active') s.status = 'paused';
+      } else {
+        this.d.store.audit('executor', 'stream.pause_failed', job.id, { stream: o.streamId, error: o.reason, nonce: o.nonce, final: o.final });
+        this.alert({ kind: 'pause_failed', job_id: job.id, stream_id: o.streamId, message: o.reason ?? 'pause not confirmed' });
+        // not known to be paused: the next pauseAll will act on it again (a still-pending copy is reused)
+        if (s.status === 'paused') s.status = 'active';
+      }
+      this.d.store.put(C.jobs, job);
+    });
   }
   get now() {
     return this.d.clock.now();
@@ -264,9 +320,10 @@ export class Market {
     return { verified: rec.verified, reason: rec.reason ?? null, hash: rec.hash, listed: this.d.store.get<Provider>(C.providers, p.id)!.listed };
   }
 
-  heartbeat(caller: Caller, nodes?: { node_id: string; available?: boolean; price_net_usdg_per_gpu_hour?: string }[]) {
+  async heartbeat(caller: Caller, nodes?: { node_id: string; available?: boolean; price_net_usdg_per_gpu_hour?: string }[]) {
     const p = this.myProvider(caller);
     p.lastHeartbeatAt = this.now;
+    const down = (nodes ?? []).filter((u) => u.available === false).map((u) => p.nodes.find((x) => x.nodeId === u.node_id)?.busyJobId).filter((x): x is string => !!x);
     for (const u of nodes ?? []) {
       const n = p.nodes.find((x) => x.nodeId === u.node_id);
       if (!n) continue;
@@ -278,7 +335,27 @@ export class Market {
       }
     }
     this.d.store.put(C.providers, p);
+    // a host that says its node is down mid-job: pause now, in this request, not on a later tick
+    for (const jobId of down) await this.locked(`job:${jobId}`, () => this.liveFailureLocked(jobId, 'node reported unavailable'));
     return { ok: true, listed: p.listed, assignments: this.assignments(p) };
+  }
+
+  private async liveFailureLocked(jobId: string, reason: string) {
+    const job = this.getJobDoc(jobId);
+    if (job.state !== 'streaming') return;
+    const iv = job.intervals.at(-1)!;
+    const nodeDown = () => {
+      const fresh = this.d.store.get<Provider>(C.providers, job.providerId);
+      return !fresh?.nodes.find((n) => n.nodeId === job.nodeId)?.available;
+    };
+    const d = await this.d.panel.decide(`live:${job.id}:${iv.index}:${this.nowS}`, 'resume_stream', 'pause_stream', async () => (nodeDown() ? { ok: false, reason } : { ok: true }), this.now);
+    job.liveVotes.push(...d.votes);
+    if (!d.passed) {
+      await this.pauseAll(job, reason);
+      transition(job, 'paused', 'panel', `2-of-3 pause_stream: ${reason}`, this.now);
+      await this.failover(job, reason);
+    }
+    this.d.store.put(C.jobs, job);
   }
 
   async refreshListing(p: Provider) {
@@ -1221,17 +1298,18 @@ export class Market {
         s.status = st.status === 'cancelled' ? 'cancelled' : 'completed';
         return;
       }
-      if (st.paused) {
+      if (st.paused || this.d.executor.pauseInFlight?.(s.streamId)) {
         s.status = 'paused';
         return;
       }
-      await this.d.executor.pause(s.streamId);
+      // returns once the RPC accepted the tx; the confirmer reports mined / late / not mined in 15 s
+      const tx = await this.d.executor.pause(s.streamId);
       s.status = 'paused';
-      this.d.store.audit('executor', 'stream.pause', job.id, { stream: s.streamId, why });
+      this.d.store.audit('executor', 'stream.pause', job.id, { stream: s.streamId, why, tx });
     } catch (e) {
       // Sev-0: a stream that should be paused may still be vesting
-      this.log(`SEV0 pause failed for stream ${s.streamId} on ${job.id}: ${(e as Error).message}`);
       this.d.store.audit('executor', 'stream.pause_failed', job.id, { stream: s.streamId, error: (e as Error).message });
+      this.alert({ kind: 'pause_broadcast_failed', job_id: job.id, stream_id: s.streamId, message: (e as Error).message });
     }
   }
   private async resumeStream(job: Job, s: StreamRef) {

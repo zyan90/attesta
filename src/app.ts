@@ -2,7 +2,8 @@
 import { LOCKED, NETWORK, loadConfig, type Config } from './config.ts';
 import { Store } from './lib/store.ts';
 import { isAddress, sameAddr, systemClock, type Clock } from './lib/util.ts';
-import { Market } from './engine/market.ts';
+import { Market, type Alert } from './engine/market.ts';
+import type { Confirmer } from './settlement/confirmer.ts';
 import { HttpBull, type BullClient } from './settlement/bull.ts';
 import { FakeBull } from './settlement/fakeBull.ts';
 import { ChainExecutor, FakeExecutor, type Executor } from './settlement/executor.ts';
@@ -29,6 +30,8 @@ export interface App {
   init(): Promise<void>;
   /** One worker pass: supply adapters, then the engine. */
   tick(): Promise<void>;
+  /** Watches broadcast pauses off the tick (chain executor only); started and stopped by the runtime. */
+  confirmer?: Confirmer;
 }
 
 /**
@@ -49,7 +52,7 @@ async function checkClock(rpcUrl: string, clock: Clock) {
 
 type CfgOverride = Partial<Omit<Config, 'akash' | 'x402'>> & { akash?: Partial<Config['akash']>; x402?: Partial<Config['x402']> };
 
-export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: string; log?: (m: string, x?: unknown) => void } = {}): App {
+export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: string; log?: (m: string, x?: unknown) => void; onAlert?: (a: Alert) => void } = {}): App {
   const base = loadConfig();
   const cfg: Config = { ...base, ...opts.cfg, akash: { ...base.akash, ...opts.cfg?.akash }, x402: { ...base.x402, ...opts.cfg?.x402 } } as Config;
   const clock = opts.clock ?? systemClock;
@@ -82,22 +85,12 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
     () => clock.now(),
   );
 
-  let bull: BullClient;
-  let executor: Executor;
-  let fakeBull: FakeBull | undefined;
-  if (httpBull) {
-    bull = new HttpBull(cfg.bullApiBase, cfg.bullPartnerRef);
-    executor = new ChainExecutor(cfg, bull);
-  } else {
-    fakeBull = new FakeBull(clock);
-    bull = fakeBull;
-    executor = new FakeExecutor(fakeBull, cfg.executorAddress);
-  }
+  const executorAddress = httpBull ? signerFromKey(cfg.executorPrivateKey).address : cfg.executorAddress;
   // generated seat keys only in fake mode: live receipts need panel identities that survive restarts
   const panel = new Panel(cfg.verifierKeys, { allowEphemeral: !httpBull });
   // every money role is a different wallet: executor (arbiter), treasury (payee), facilitator (gas), Attesta seat (voter)
   const roles: [string, string][] = [
-    ['executor', executor.address],
+    ['executor', executorAddress],
     ['treasury', cfg.treasuryAddress],
     ['Attesta panel seat', panel.seats[0]!.signer.address],
   ];
@@ -108,7 +101,19 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
     }
   }
   const store = new Store(opts.dbPath ?? cfg.dbPath);
-  const market = new Market({ cfg, store, clock, bull, executor, panel, sanctions, ...(opts.log ? { log: opts.log } : {}) });
+  let bull: BullClient;
+  let executor: Executor;
+  let fakeBull: FakeBull | undefined;
+  if (httpBull) {
+    bull = new HttpBull(cfg.bullApiBase, cfg.bullPartnerRef);
+    // nonces live in the store: a restart never reuses one
+    executor = new ChainExecutor(cfg, bull, store, { clock, ...(opts.log ? { log: (m: string) => opts.log!(m) } : {}) });
+  } else {
+    fakeBull = new FakeBull(clock);
+    bull = fakeBull;
+    executor = new FakeExecutor(fakeBull, cfg.executorAddress);
+  }
+  const market = new Market({ cfg, store, clock, bull, executor, panel, sanctions, ...(opts.log ? { log: opts.log } : {}), ...(opts.onAlert ? { onAlert: opts.onAlert } : {}) });
 
   let akash: AkashAdapter | undefined;
   let fakeAkash: FakeAkash | undefined;
@@ -151,9 +156,12 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
     ...(fakeBull ? { fakeBull } : {}),
     ...(akash ? { akash } : {}),
     ...(fakeAkash ? { fakeAkash } : {}),
+    ...(executor instanceof ChainExecutor ? { confirmer: executor.confirmer } : {}),
     async init() {
       if (cfg.bullMode === 'http' || cfg.x402.mode === 'http') {
         await checkClock(cfg.rpcUrl, clock);
+        // re-send executor transactions a crash left unmined; fill reserved-but-unsigned nonces
+        if (executor instanceof ChainExecutor) await executor.recover((m) => market.log(m));
         // the treasury receives every fee: refuse to serve if it is listed or cannot be screened
         if (await screenWallet(sanctions, cfg.treasuryAddress, true)) throw new Error('TREASURY_ADDRESS failed sanctions screening, or the screener (SANCTIONS_YENTE_URL) is unreachable');
       }

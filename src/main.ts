@@ -63,6 +63,8 @@ export async function startRuntime(app: App, opts: { port: number; host?: string
   // worker loop: interval verification, heartbeats, deadlines, settlement, supply adapters
   let current: Promise<void> | null = null;
   let stopping = false;
+  // pause receipts are watched on their own 1 s loop, never inside a worker pass
+  app.confirmer?.start();
   const timer = setInterval(() => {
     if (current || stopping) return; // never overlap passes, never start one while stopping
     current = app
@@ -78,6 +80,7 @@ export async function startRuntime(app: App, opts: { port: number; host?: string
     (done ??= (async () => {
       stopping = true;
       clearInterval(timer);
+      app.confirmer?.stop();
       log(`${reason}: refusing new connections, finishing in-flight work`);
       const closed = new Promise<void>((r) => server.close(() => r())); // stops accepting immediately
       server.closeIdleConnections();
@@ -95,7 +98,8 @@ export async function startRuntime(app: App, opts: { port: number; host?: string
 
 export async function main(log: Log = defaultLog) {
   ensureDbDir(loadConfig().dbPath);
-  const app = createApp({ log });
+  // Sev-0 alerts go to the log with a fixed prefix so a Railway log alert can match on it
+  const app = createApp({ log, onAlert: (a) => log(`[ALERT ${a.severity.toUpperCase()}] ${a.kind} job=${a.job_id} stream=${a.stream_id}: ${a.message}`) });
   await app.init();
   const rt = await startRuntime(app, { port: app.cfg.port, log });
   log(`attesta listening on ${rt.host}:${rt.port} (chain ${LOCKED.chainId}, bull=${app.cfg.bullMode}, akash=${app.cfg.akash.mode}, x402=${app.cfg.x402.mode}, interval=${app.cfg.intervalSeconds}s, executor=${app.market.d.executor.address})`);
