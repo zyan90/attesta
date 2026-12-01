@@ -194,7 +194,10 @@ for (const [role, addr] of entries.filter(([r]) => r === 'executor' || r === 'pr
 }
 
 // ---------------------------------------------------------------- Bull
-await pinChecks();
+// Bull has no testnet deployment: a testnet run uses BULL_MODE=fake, and the (mainnet) pins are checked
+// daily by CI (preflight --pins), so there is nothing on this network to compare them with.
+if (NETWORK.testnet && cfg.bullMode !== 'http') add('SKIP', 'Bull contract pins', `Bull has no ${NETWORK.name} deployment (BULL_MODE=fake); the mainnet pins are checked daily by CI`);
+else await pinChecks();
 
 // stream index (Ponder): must follow exactly the pinned chain and contracts, and keep up with the chain
 if (cfg.indexerUrl) {
@@ -258,7 +261,8 @@ else {
 }
 add(cfg.sanctionsDenylist.length ? 'PASS' : 'SKIP', 'sanctions denylist (extra hard block)', `${cfg.sanctionsDenylist.length} address(es)`);
 add(cfg.blockedCountries.length ? 'PASS' : gate, 'geo policy', cfg.blockedCountries.length ? `blocked: ${cfg.blockedCountries.join(', ')} (unknown country is also blocked live)` : 'BLOCKED_COUNTRIES is empty: the operator must set it (counsel sign-off)');
-if (cfg.trustedEdge !== 'cloudflare') add(gate, 'trusted edge', 'TRUSTED_EDGE=none: no request has a trusted country, so live modes block everyone; put Cloudflare in front and set TRUSTED_EDGE=cloudflare');
+if (cfg.testnetUntrustedEdge) add('WARN', 'trusted edge', 'TESTNET_LOCAL_UNTRUSTED_EDGE: local testnet run without Cloudflare; no country is trusted and none is required (refused on mainnet)');
+else if (cfg.trustedEdge !== 'cloudflare') add(gate, 'trusted edge', 'TRUSTED_EDGE=none: no request has a trusted country, so live modes block everyone; put Cloudflare in front and set TRUSTED_EDGE=cloudflare');
 else {
   // behind Railway the TCP peer is Railway's proxy, never Cloudflare: the platform's client-IP header is needed
   const onRailway = !!(process.env.RAILWAY_PROJECT_ID || process.env.RAILWAY_ENVIRONMENT_NAME);
