@@ -1,0 +1,32 @@
+{
+  "_note": "Snapshot of https://www.bull.family/api/v1/trust (fetched 2026-12-01T11:30:57.590Z), trimmed to the fields the pin check reads. Tests mutate copies of it; CI checks the live document.",
+  "name": "Bull",
+  "chains": [
+    {
+      "chain": "robinhood",
+      "chainId": 4663,
+      "name": "Robinhood Chain",
+      "explorer": "https://robinhoodchain.blockscout.com",
+      "contracts": {
+        "escrow": "0xb051549B70da74216468BdE2dbCBD0d7d2d5f5F9",
+        "agreement": "0x68EA365B103f98392B1e5Be9f38d4AD47B5178Ed",
+        "stream": "0x80ad26c36aAcfC4b846B8B81AA2C7Acc762f9e39"
+      },
+      "previousEscrows": [
+        "0xd961cA37e339E14e0D3478383a252E218fe7aa4a",
+        "0xd685d39E7a3deF19E52B9AB09679b7452C23e20b",
+        "0xD15dD54191d403156F7e29B6bD7637cEcE63E627"
+      ],
+      "previousAgreements": [
+        "0x7AB58fAAe65eFCF0037635382cAA546EaC233DA6"
+      ],
+      "previousStreams": [
+        "0xF02aD48D7Ae63F17941E78AAF228C1450Db13891"
+      ]
+    }
+  ],
+  "sdk": {
+    "url": "https://www.bull.family/sdk/bull.mjs",
+    "sha256": "2b6eb7057b0838b0b30b81fbfd2efb27f18bf2c9c8215172ff6a9b81c220cea2"
+  }
+}

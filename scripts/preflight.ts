@@ -1,7 +1,12 @@
 // Go-live preflight: run with the exact env you will deploy with. Read-only; sends nothing.
-//   npm run preflight            (exit code 1 if anything blocks a live start)
+//   npm run preflight                       exit code 1 if anything blocks a live start
+//   node scripts/preflight.ts --pins        only the Bull pin check (CI): LOCKED.bull addresses and
+//                                           sdkSha256 against https://www.bull.family/api/v1/trust
+//   ... --pins --trust-file <path>          the same check against a saved trust document (tests)
+// Prints addresses and hashes only; never a key, token or connection string.
 process.env.TZ = 'UTC';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { createPublicClient, formatEther, http, type Hex } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { LOCKED, NETWORK, loadConfig } from '../src/config.ts';
@@ -30,6 +35,45 @@ try {
 }
 const live = { bull: cfg.bullMode === 'http', x402: cfg.x402.mode === 'http', akash: cfg.akash.mode === 'http' };
 console.log(`Attesta preflight — network ${NETWORK.name} (chain ${LOCKED.chainId}), bull=${cfg.bullMode}, x402=${cfg.x402.mode}, akash=${cfg.akash.mode}, now ${new Date().toISOString()}\n`);
+const argv = process.argv.slice(2);
+const trustFile = argv.includes('--trust-file') ? argv[argv.indexOf('--trust-file') + 1] : undefined;
+
+async function readTrust(): Promise<any> {
+  if (trustFile) return JSON.parse(readFileSync(trustFile, 'utf8'));
+  const res = await fetch(`${cfg.bullApiBase}/api/v1/trust`, { signal: AbortSignal.timeout(20_000) });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+/** Bull pins: every mode, CI included. Any drift of an address or of the SDK hash is a blocker. */
+async function pinChecks() {
+  const src = trustFile ? `trust file ${trustFile}` : `${cfg.bullApiBase}/api/v1/trust`;
+  try {
+    const t: any = await readTrust();
+    const p = trustPinDrift(t);
+    if (!p.chainListed) add('FAIL', 'Bull contract pins', `chain ${LOCKED.chainId} is not listed in ${src}`);
+    else if (p.drift.length) {
+      for (const d of p.drift) add('FAIL', 'Bull contract pins', `${d.contract}: pinned ${d.pinned}, Bull now lists ${d.current ?? 'nothing'}${d.pinnedIsPrevious ? ' (pinned address is listed as a PREVIOUS deployment: Bull redeployed)' : ''} — a product decision, pins are never changed silently`);
+    } else add('PASS', 'Bull contract pins', `escrow, agreement, stream match ${src}`);
+    add(p.sdkMatches ? 'PASS' : 'FAIL', 'Bull SDK hash', p.sdkMatches ? `${LOCKED.bull.sdkSha256.slice(0, 12)}… matches` : `Bull serves ${String(t.sdk?.sha256 ?? 'no hash').slice(0, 64)}, pinned ${LOCKED.bull.sdkSha256} — review the SDK before repinning`);
+  } catch (e) {
+    add('FAIL', 'Bull contract pins', `could not read ${src}: ${(e as Error).message.split(String.fromCharCode(10))[0]}`);
+  }
+}
+
+function report(): never {
+  const icon: Record<Level, string> = { PASS: 'PASS', WARN: 'WARN', FAIL: 'FAIL', SKIP: 'SKIP' };
+  for (const [l, w, d] of rows) console.log(`${icon[l].padEnd(5)} ${w.padEnd(38)} ${d}`);
+  const fails = rows.filter((r) => r[0] === 'FAIL').length;
+  console.log(`
+${fails ? `${fails} blocker(s): not ready for a live start.` : 'No blockers for the configured modes.'} sha256(config)=${createHash('sha256').update(JSON.stringify({ n: NETWORK.name, b: cfg.bullMode, x: cfg.x402.mode, a: cfg.akash.mode })).digest('hex').slice(0, 12)}`);
+  process.exit(fails ? 1 : 0);
+}
+
+if (argv.includes('--pins')) {
+  await pinChecks();
+  report();
+}
 if (!live.bull && !live.x402 && !live.akash) add('WARN', 'modes', 'everything is simulated (fake/off): nothing touches real funds');
 
 // ---------------------------------------------------------------- chain + clock
@@ -150,19 +194,7 @@ for (const [role, addr] of entries.filter(([r]) => r === 'executor' || r === 'pr
 }
 
 // ---------------------------------------------------------------- Bull
-// Bull pins: checked in every mode (a drift means the pinned contracts are no longer Bull's current ones)
-try {
-  const res = await fetch(`${cfg.bullApiBase}/api/v1/trust`, { signal: AbortSignal.timeout(20_000) });
-  const t: any = await res.json();
-  const p = trustPinDrift(t);
-  if (!p.chainListed) add('FAIL', 'Bull contract pins', `chain ${LOCKED.chainId} is not listed in ${cfg.bullApiBase}/api/v1/trust`);
-  else if (p.drift.length) {
-    for (const d of p.drift) add('FAIL', 'Bull contract pins', `${d.contract}: pinned ${d.pinned}, Bull now lists ${d.current ?? 'nothing'}${d.pinnedIsPrevious ? ' (pinned address is listed as a PREVIOUS deployment: Bull redeployed)' : ''} — a product decision, pins are never changed silently`);
-  } else add('PASS', 'Bull contract pins', 'escrow, agreement, stream match /api/v1/trust');
-  add(p.sdkMatches ? 'PASS' : live.bull ? 'FAIL' : 'WARN', 'Bull SDK hash', `${t.sdk?.sha256 ?? 'missing'} (pinned ${LOCKED.bull.sdkSha256.slice(0, 12)}…)`);
-} catch (e) {
-  add(live.bull ? 'FAIL' : 'WARN', 'Bull contract pins', `could not read ${cfg.bullApiBase}/api/v1/trust: ${(e as Error).message.split('\n')[0]}`);
-}
+await pinChecks();
 
 // stream index (Ponder): must follow exactly the pinned chain and contracts, and keep up with the chain
 if (cfg.indexerUrl) {
@@ -245,8 +277,4 @@ else {
 }
 add('WARN', 'legal prerequisites', 'counsel review of no-KYB + sanctions + geo, terms/privacy, trademark — not checkable by code');
 
-const icon: Record<Level, string> = { PASS: 'PASS', WARN: 'WARN', FAIL: 'FAIL', SKIP: 'SKIP' };
-for (const [l, w, d] of rows) console.log(`${icon[l].padEnd(5)} ${w.padEnd(38)} ${d}`);
-const fails = rows.filter((r) => r[0] === 'FAIL').length;
-console.log(`\n${fails ? `${fails} blocker(s): not ready for a live start.` : 'No blockers for the configured modes.'} sha256(config)=${createHash('sha256').update(JSON.stringify({ n: NETWORK.name, b: cfg.bullMode, x: cfg.x402.mode, a: cfg.akash.mode })).digest('hex').slice(0, 12)}`);
-process.exit(fails ? 1 : 0);
+report();

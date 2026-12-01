@@ -3,6 +3,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # daily, so a Bull redeploy is caught even on days without a push (06:00 UTC)
+  schedule:
+    - cron: '0 6 * * *'
 permissions:
   contents: read
 jobs:
@@ -25,6 +28,8 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - run: npm audit --omit=dev --audit-level=high
+      # dev dependencies too (stricter than the line above)
       - run: npm audit --audit-level=high
       - run: npm run typecheck
       - name: test (SQLite)
@@ -68,3 +73,16 @@ jobs:
       - run: npm --prefix indexer run typecheck
       # remaining high advisory: @graphql-tools/utils via Ponder's graphql-yoga; GraphQL is not mounted
       - run: npm audit --prefix indexer --omit=dev --audit-level=critical
+  bull-pins:
+    # read-only: GET https://www.bull.family/api/v1/trust; fails if LOCKED.bull addresses or sdkSha256
+    # differ. No secrets are set or printed in this job.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Bull pin check (live trust document)
+        run: node scripts/preflight.ts --pins
