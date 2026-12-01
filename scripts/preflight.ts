@@ -9,6 +9,8 @@ import { HttpBull } from '../src/settlement/bull.ts';
 import { HttpAkash } from '../src/adapters/akash/client.ts';
 import { isAddress, sameAddr } from '../src/lib/util.ts';
 import { X402 } from '../src/x402/protocol.ts';
+import { YenteSource } from '../src/trust/yente.ts';
+import { CLOUDFLARE_IPV4, CLOUDFLARE_IPV6, CLOUDFLARE_SNAPSHOT_UTC } from '../src/trust/cloudflare-ips.ts';
 
 type Level = 'PASS' | 'WARN' | 'FAIL' | 'SKIP';
 const rows: [Level, string, string][] = [];
@@ -137,8 +139,37 @@ if (live.akash) {
 }
 
 // ---------------------------------------------------------------- policy surface
-if (!cfg.sanctionsDenylist.length) add('WARN', 'sanctions screening', 'only the empty denylist is configured: plug in OpenSanctions/yente or a provider before mainnet (counsel)');
-if (!cfg.blockedCountries.length) add('WARN', 'geo policy', 'BLOCKED_COUNTRIES is empty (needs counsel sign-off)');
+const liveMoney = live.bull || live.x402;
+const gate = liveMoney ? 'FAIL' : 'WARN';
+if (!cfg.sanctionsYenteUrl) add(gate, 'sanctions screening (yente)', 'SANCTIONS_YENTE_URL missing: live modes refuse to start without OpenSanctions yente');
+else {
+  // one real screening call (the treasury address) proves the URL, key and response shape work
+  try {
+    const hit = await new YenteSource({ url: cfg.sanctionsYenteUrl, apiKey: cfg.sanctionsYenteApiKey, dataset: cfg.sanctionsYenteDataset, timeoutMs: cfg.sanctionsYenteTimeoutMs }).isSanctioned(isAddress(cfg.treasuryAddress) ? cfg.treasuryAddress : '0x000000000000000000000000000000000000dEaD');
+    add(hit ? 'FAIL' : 'PASS', 'sanctions screening (yente)', hit ? 'the treasury address is a sanctions match' : `${new URL(cfg.sanctionsYenteUrl).host} /match/${cfg.sanctionsYenteDataset} answered within ${cfg.sanctionsYenteTimeoutMs} ms`);
+  } catch (e) {
+    add(gate, 'sanctions screening (yente)', `unreachable or unexpected answer (${(e as Error).message.split('\n')[0]}): every buyer would be blocked`);
+  }
+}
+add(cfg.sanctionsDenylist.length ? 'PASS' : 'SKIP', 'sanctions denylist (extra hard block)', `${cfg.sanctionsDenylist.length} address(es)`);
+add(cfg.blockedCountries.length ? 'PASS' : gate, 'geo policy', cfg.blockedCountries.length ? `blocked: ${cfg.blockedCountries.join(', ')} (unknown country is also blocked live)` : 'BLOCKED_COUNTRIES is empty: the operator must set it (counsel sign-off)');
+if (cfg.trustedEdge !== 'cloudflare') add(gate, 'trusted edge', 'TRUSTED_EDGE=none: no request has a trusted country, so live modes block everyone; put Cloudflare in front and set TRUSTED_EDGE=cloudflare');
+else {
+  // behind Railway the TCP peer is Railway's proxy, never Cloudflare: the platform's client-IP header is needed
+  const onRailway = !!(process.env.RAILWAY_PROJECT_ID || process.env.RAILWAY_ENVIRONMENT_NAME);
+  if (onRailway && !cfg.edgeClientIpHeader) add(gate, 'trusted edge', "on Railway the TCP peer is Railway's proxy: set EDGE_CLIENT_IP_HEADER=x-real-ip, or no request will look like Cloudflare");
+  else add('PASS', 'trusted edge', `cloudflare; connecting IP from ${cfg.edgeClientIpHeader || 'the TCP peer'}`);
+  if (cfg.edgeClientIpHeader) add('WARN', 'client IP header', `${cfg.edgeClientIpHeader} is trusted as the connecting IP: confirm the platform proxy overwrites a client-sent value (Railway docs do not say)`);
+  try {
+    const live4 = (await (await fetch('https://www.cloudflare.com/ips-v4', { signal: AbortSignal.timeout(10_000) })).text()).split(/\s+/).filter(Boolean);
+    const live6 = (await (await fetch('https://www.cloudflare.com/ips-v6', { signal: AbortSignal.timeout(10_000) })).text()).split(/\s+/).filter(Boolean);
+    const same = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
+    const ok = same(live4, CLOUDFLARE_IPV4) && same(live6, CLOUDFLARE_IPV6);
+    add(ok ? 'PASS' : 'WARN', 'Cloudflare IP snapshot', ok ? `matches cloudflare.com/ips-v4 and ips-v6 (snapshot ${CLOUDFLARE_SNAPSHOT_UTC})` : `differs from cloudflare.com/ips-v4/ips-v6: refresh src/trust/cloudflare-ips.ts (snapshot ${CLOUDFLARE_SNAPSHOT_UTC})`);
+  } catch (e) {
+    add('WARN', 'Cloudflare IP snapshot', `could not fetch the live lists: ${(e as Error).message}`);
+  }
+}
 add('WARN', 'legal prerequisites', 'counsel review of no-KYB + sanctions + geo, terms/privacy, trademark — not checkable by code');
 
 const icon: Record<Level, string> = { PASS: 'PASS', WARN: 'WARN', FAIL: 'FAIL', SKIP: 'SKIP' };

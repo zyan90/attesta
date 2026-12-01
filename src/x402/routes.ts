@@ -10,6 +10,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { toRaw } from '../lib/money.ts';
 import { AppError, bad } from '../lib/util.ts';
 import type { Market } from '../engine/market.ts';
+import { requestCountry } from '../trust/screening.ts';
 import type { Facilitator } from './facilitator.ts';
 import { H, X402, X402_VERSION, b64, unb64, type PaymentPayload, type PaymentRequired, type PaymentRequirements } from './protocol.ts';
 
@@ -155,6 +156,12 @@ export class X402Routes {
           const pr = this.paymentRequired(route, v.invalidReason);
           json(402, pr, { 'PAYMENT-REQUIRED': b64(pr) });
         }
+        return true;
+      }
+      // 2b. screen the payer and the request region before taking any money (fail closed)
+      const sc = await this.m.screenBuyer(v.payer!, requestCountry(req, this.m.d.cfg.trustedEdge, this.m.d.cfg.edgeClientIpHeader));
+      if (sc.sanctioned || sc.geoBlocked) {
+        json(403, { error: sc.sanctioned ? { code: 'sanctions_blocked', message: 'wallet failed sanctions screening; no payment was taken' } : { code: 'geo_blocked', message: 'request region is blocked or unknown; no payment was taken' } });
         return true;
       }
       // 3. settle on chain before serving

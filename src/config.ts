@@ -111,6 +111,15 @@ export interface Config {
   blockedCountries: string[];
   sanctionsDenylist: string[];
   sanctionsFailClosed: boolean;
+  /** OpenSanctions yente base URL (self-hosted or https://api.opensanctions.org); required in live modes. */
+  sanctionsYenteUrl: string;
+  sanctionsYenteApiKey: string;
+  sanctionsYenteDataset: string;
+  sanctionsYenteTimeoutMs: number;
+  /** Which edge's country header is trusted: cloudflare (CF-IPCountry from Cloudflare IPs only) or none. */
+  trustedEdge: 'cloudflare' | 'none';
+  /** Header the hosting platform's proxy sets to the connecting IP (Railway: x-real-ip); empty = TCP peer. */
+  edgeClientIpHeader: string;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -182,6 +191,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     blockedCountries: str(env.BLOCKED_COUNTRIES, '').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean),
     sanctionsDenylist: str(env.SANCTIONS_DENYLIST, '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
     sanctionsFailClosed: true,
+    sanctionsYenteUrl: str(env.SANCTIONS_YENTE_URL, ''),
+    sanctionsYenteApiKey: str(env.SANCTIONS_YENTE_API_KEY, ''),
+    sanctionsYenteDataset: str(env.SANCTIONS_YENTE_DATASET, 'sanctions'),
+    sanctionsYenteTimeoutMs: num(env.SANCTIONS_YENTE_TIMEOUT_MS, 5000),
+    trustedEdge: mode('TRUSTED_EDGE', env.TRUSTED_EDGE, ['cloudflare', 'none'], 'none'),
+    edgeClientIpHeader: str(env.EDGE_CLIENT_IP_HEADER, '').toLowerCase(),
   };
   return validate(cfg);
 }
@@ -202,6 +217,10 @@ function validate(cfg: Config): Config {
     if (!/^\d+(\.\d{1,6})?$/.test(v) || Number(v) <= 0) fail(`${k} must be a positive USDG amount, got "${v}"`);
   }
   if (cfg.x402.maxTimeoutSeconds < 30 || cfg.x402.maxTimeoutSeconds > 600) fail('X402_MAX_TIMEOUT_SECONDS must be 30-600');
+  if (cfg.sanctionsYenteUrl && !/^https?:\/\/[^\s]+$/.test(cfg.sanctionsYenteUrl)) fail('SANCTIONS_YENTE_URL must be an http(s) URL');
+  if (!Number.isInteger(cfg.sanctionsYenteTimeoutMs) || cfg.sanctionsYenteTimeoutMs < 500 || cfg.sanctionsYenteTimeoutMs > 30_000) fail('SANCTIONS_YENTE_TIMEOUT_MS must be 500-30000');
+  if (cfg.blockedCountries.some((c) => !/^[A-Z]{2}$/.test(c))) fail('BLOCKED_COUNTRIES must be comma-separated ISO 3166-1 alpha-2 codes (e.g. KP,IR,CU,SY)');
+  if (cfg.edgeClientIpHeader && !/^[a-z0-9-]+$/.test(cfg.edgeClientIpHeader)) fail('EDGE_CLIENT_IP_HEADER must be a header name such as x-real-ip');
   // key formats only; which keys a mode requires is enforced at boot (app.ts). Never echo key values.
   const key = /^0x[0-9a-fA-F]{64}$/;
   if (cfg.verifierKeys.some((k) => !key.test(k))) fail('VERIFIER_KEYS must be comma-separated 0x private keys (64 hex characters each)');

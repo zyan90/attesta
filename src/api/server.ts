@@ -173,7 +173,7 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
       if (route.limited && !limiter.allow(req.socket.remoteAddress ?? 'unknown')) {
         return send(429, { error: { code: 'rate_limited', message: `free requests are limited to ${m.d.cfg.freeRequestsPerMinute}/minute${x402 ? '; POST /x402/v1/quotes is pay-per-call and unlimited' : ''}` } });
       }
-      const caller = () => ({ key: m.authenticate(bearer(req)), country: requestCountry(req.headers) });
+      const caller = () => ({ key: m.authenticate(bearer(req)), country: requestCountry(req, m.d.cfg.trustedEdge, m.d.cfg.edgeClientIpHeader) });
       let idemKey: string | null = null;
       if (route.idem) {
         const k = req.headers['idempotency-key'];

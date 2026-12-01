@@ -8,7 +8,8 @@ import { FakeBull } from './settlement/fakeBull.ts';
 import { ChainExecutor, FakeExecutor, type Executor } from './settlement/executor.ts';
 import { Panel } from './trust/panel.ts';
 import { isPrivateKey, signerFromKey } from './trust/signing.ts';
-import { DenylistSource } from './trust/screening.ts';
+import { DenylistSource, LayeredSource, screenWallet } from './trust/screening.ts';
+import { YenteSource } from './trust/yente.ts';
 import { AkashAdapter } from './adapters/akash/adapter.ts';
 import { HttpAkash, type AkashClient } from './adapters/akash/client.ts';
 import { FakeAkash } from './adapters/akash/fake.ts';
@@ -68,6 +69,18 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
   if ((httpBull || httpX402) && zeroAddr(cfg.treasuryAddress)) throw new Error(`TREASURY_ADDRESS must be a real, non-zero wallet when ${httpBull ? 'BULL_MODE' : 'X402_MODE'}=http`);
   if (cfg.akash.mode === 'http' && !isPrivateKey(cfg.akash.agentKey)) throw new Error('AKASH_MODE=http requires AKASH_AGENT_KEY (signs Akash lease attestations and meters)');
   if (cfg.bullPartnerRef && !isAddress(cfg.bullPartnerRef)) throw new Error('BULL_PARTNER_REF must be a 0x address');
+  // compliance gates for live money: real screening, an unspoofable country, an operator geo policy
+  if (httpBull || httpX402) {
+    const m = httpBull ? 'BULL_MODE' : 'X402_MODE';
+    if (!cfg.sanctionsYenteUrl) throw new Error(`${m}=http requires SANCTIONS_YENTE_URL (OpenSanctions yente) for fail-closed wallet screening`);
+    if (cfg.trustedEdge !== 'cloudflare') throw new Error(`${m}=http requires TRUSTED_EDGE=cloudflare (country is read only from CF-IPCountry on Cloudflare IPs)`);
+    if (!cfg.blockedCountries.length) throw new Error(`${m}=http requires BLOCKED_COUNTRIES (the operator's geo policy, ISO codes)`);
+  }
+  const sanctions = new LayeredSource(
+    new DenylistSource(cfg.sanctionsDenylist),
+    cfg.sanctionsYenteUrl ? new YenteSource({ url: cfg.sanctionsYenteUrl, apiKey: cfg.sanctionsYenteApiKey, dataset: cfg.sanctionsYenteDataset, timeoutMs: cfg.sanctionsYenteTimeoutMs }) : null,
+    () => clock.now(),
+  );
 
   let bull: BullClient;
   let executor: Executor;
@@ -95,7 +108,7 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
     }
   }
   const store = new Store(opts.dbPath ?? cfg.dbPath);
-  const market = new Market({ cfg, store, clock, bull, executor, panel, sanctions: new DenylistSource(cfg.sanctionsDenylist), ...(opts.log ? { log: opts.log } : {}) });
+  const market = new Market({ cfg, store, clock, bull, executor, panel, sanctions, ...(opts.log ? { log: opts.log } : {}) });
 
   let akash: AkashAdapter | undefined;
   let fakeAkash: FakeAkash | undefined;
@@ -139,7 +152,11 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
     ...(akash ? { akash } : {}),
     ...(fakeAkash ? { fakeAkash } : {}),
     async init() {
-      if (cfg.bullMode === 'http' || cfg.x402.mode === 'http') await checkClock(cfg.rpcUrl, clock);
+      if (cfg.bullMode === 'http' || cfg.x402.mode === 'http') {
+        await checkClock(cfg.rpcUrl, clock);
+        // the treasury receives every fee: refuse to serve if it is listed or cannot be screened
+        if (await screenWallet(sanctions, cfg.treasuryAddress, true)) throw new Error('TREASURY_ADDRESS failed sanctions screening, or the screener (SANCTIONS_YENTE_URL) is unreachable');
+      }
       if (!akash) return;
       let bondId: string | null = cfg.akash.bondAgreementId || null;
       if (!bondId && fakeBull) {

@@ -23,7 +23,7 @@ import type { Executor } from '../settlement/executor.ts';
 import { checkAttestation, type AttestationReport } from '../trust/attestation.ts';
 import { checkMeter, meterHash } from '../trust/metering.ts';
 import { PANEL_DISCLOSURE, type Panel } from '../trust/panel.ts';
-import { screenWallet, type SanctionsSource } from '../trust/screening.ts';
+import { geoBlocked as geoDecision, screenWallet, type SanctionsSource } from '../trust/screening.ts';
 import { verifyText } from '../trust/signing.ts';
 
 const C = { jobs: 'jobs', quotes: 'quotes', previews: 'previews', providers: 'providers', policies: 'policies', keys: 'api_keys', challenges: 'challenges', credits: 'credits', receipts: 'receipts', mutations: 'mutations', meterNonces: 'meter_nonces', usedStreams: 'used_streams' };
@@ -489,12 +489,26 @@ export class Market {
     this.d.store.put(C.mutations, { id: newId('mut'), wallet: caller.key.wallet, action, at: this.now });
   }
 
+  /** Live money modes: an unknown request country is blocked, not waved through. */
+  get strictGeo() {
+    return this.d.cfg.bullMode === 'http' || this.d.cfg.x402.mode === 'http';
+  }
+
+  /**
+   * Screens a paying wallet and the request region before any money moves. The treasury (the fee
+   * payee) is screened with it; a screener error or timeout counts as sanctioned (fail closed).
+   */
+  async screenBuyer(wallet: string, country: string | null | undefined) {
+    const fc = this.d.cfg.sanctionsFailClosed;
+    const sanctioned = (await screenWallet(this.d.sanctions, wallet, fc)) || (await screenWallet(this.d.sanctions, this.d.cfg.treasuryAddress, fc));
+    return { sanctioned, geoBlocked: geoDecision(country, this.d.cfg.blockedCountries, this.strictGeo) };
+  }
+
   async preview(caller: Caller, req: { action: PreviewAction; quote_id?: string; job_id?: string; extra_hours?: number }): Promise<Preview> {
     if (!['reserve', 'launch', 'extend', 'close'].includes(req.action)) throw bad('bad_action', 'action must be reserve, launch, extend or close');
     const policy = this.getPolicy(caller.key.wallet);
     const spent = this.spendSoFar(caller);
-    const sanctioned = await screenWallet(this.d.sanctions, caller.key.wallet, this.d.cfg.sanctionsFailClosed);
-    const geoBlocked = !!caller.country && this.d.cfg.blockedCountries.includes(caller.country);
+    const { sanctioned, geoBlocked } = await this.screenBuyer(caller.key.wallet, caller.country);
     let denials: string[] = [];
     let lineItems: Preview['lineItems'] = null;
     let maxExposure: Raw = 0n;
@@ -507,8 +521,11 @@ export class Market {
       if (this.quoteValidUntil(q, caller.key.wallet) < this.now) throw bad('quote_expired', 'quote expired; create a new one');
       lineItems = q.lineItems;
       maxExposure = toRaw(q.maxExposureUsdg);
+      // the provider being paid is screened too (listing refresh also screens it every tick)
+      const payout = this.d.store.get<Provider>(C.providers, q.providerId)?.payoutWallet;
+      const payeeSanctioned = !payout || (await screenWallet(this.d.sanctions, payout, this.d.cfg.sanctionsFailClosed));
       const grossPerHour = toRaw(q.netPerHourUsdg) + toRaw(q.feePerHourUsdg);
-      denials = evaluate({ policy, action: req.action, sku: q.sku, trustClass: q.trustClass, hours: (q.plannedIntervals * q.intervalSeconds) / 3600, amount: toRaw(q.lineItems.totalUsdg), grossPerHour, jobAuthorizedSoFar: 0n, sessionSpent: spent.session, dailySpent: spent.daily, mutationsLastHour: spent.mutations, minJob: toRaw(this.d.cfg.minJobUsdg), sanctioned, geoBlocked });
+      denials = evaluate({ policy, action: req.action, sku: q.sku, trustClass: q.trustClass, hours: (q.plannedIntervals * q.intervalSeconds) / 3600, amount: toRaw(q.lineItems.totalUsdg), grossPerHour, jobAuthorizedSoFar: 0n, sessionSpent: spent.session, dailySpent: spent.daily, mutationsLastHour: spent.mutations, minJob: toRaw(this.d.cfg.minJobUsdg), sanctioned: sanctioned || payeeSanctioned, geoBlocked });
       summary = `${req.action === 'launch' ? 'Launch' : 'Reserve'} ${q.gpus}x ${q.sku} (${q.trustClass}) for ${q.plannedIntervals} x ${q.intervalSeconds / 60} min: up to ${q.lineItems.totalUsdg} USDG (provider ${q.lineItems.providerNetUsdg} + Attesta fee ${q.lineItems.attestaFeeUsdg}), plus about $${q.lineItems.bullFeeEstimateUsd} Bull fees in ETH. At most ${q.maxExposureUsdg} USDG is at risk at any time.`;
       context = { action: req.action, quote: q };
     } else {

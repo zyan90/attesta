@@ -214,3 +214,32 @@ test('x402 off by default: paid routes are not exposed', async () => {
     await w.close();
   }
 });
+
+test('a sanctioned or geo-blocked payer is refused after verify and before settlement (no charge)', async () => {
+  const { DenylistSource, LayeredSource } = await import('../src/trust/screening.ts');
+  const w = await x402World({ blockedCountries: ['KP'], trustedEdge: 'cloudflare' });
+  const chain = w.app.x402Chain!;
+  try {
+    await w.addProvider();
+    const agent = signerFromKey(undefined, { allowEphemeral: true });
+    chain.fund(agent.address, 5_000_000n);
+    w.app.market.d.sanctions = new LayeredSource(new DenylistSource([agent.address]), null);
+    const pay = async () => {
+      const { required } = await unpaid(w, '/x402/v1/quotes', QUOTE);
+      return b64(await createPaymentPayload(agent, required!, required!.accepts[0]!, Math.floor(w.clock.now() / 1000)));
+    };
+    const r = await paidRaw(w, '/x402/v1/quotes', QUOTE, await pay());
+    assert.equal(r.status, 403);
+    assert.equal(((await r.json()) as any).error.code, 'sanctions_blocked');
+    // live: no trusted country -> blocked before settlement too
+    w.app.market.d.sanctions = new LayeredSource(new DenylistSource([]), null);
+    w.app.cfg.x402.mode = 'http'; // only the geo strictness reads this here
+    const g = await paidRaw(w, '/x402/v1/quotes', QUOTE, await pay());
+    assert.equal(g.status, 403);
+    assert.equal(((await g.json()) as any).error.code, 'geo_blocked');
+    assert.equal(chain.settled.length, 0, 'nothing was settled');
+    assert.equal(await chain.balanceOf(X402.asset, agent.address), 5_000_000n);
+  } finally {
+    await w.close();
+  }
+});
