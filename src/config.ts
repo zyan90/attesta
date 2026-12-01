@@ -47,7 +47,9 @@ export const LOCKED = {
     stream: '0x80ad26c36aAcfC4b846B8B81AA2C7Acc762f9e39',
     createStreamSelector: '0x7257808e',
     approveSelector: '0x095ea7b3',
-    sdkSha256: '2b6eb7057b0838b0b30b81fbfd2efb27f18bf2c9c8215172ff6a9b81c220cea2',
+    // SDK repinned 2026-12-01 (UTC): the served bull.mjs only added Relay's two official native-ETH bridge
+    // targets (bridging code Attesta does not use); streams, createStream and approve are unchanged.
+    sdkSha256: '0b356213c66888d18240e5552062f8457dfc6926048cc9f3989fe14977d3c8f4',
     /** Superseded pins (2026-11-30 .. 2026-12-01). Not used for new streams; kept for audit. */
     previous: {
       escrow: '0xd961cA37e339E14e0D3478383a252E218fe7aa4a',
