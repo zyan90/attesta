@@ -2,10 +2,10 @@
 // Every POST that moves money or inventory needs an Idempotency-Key; replays return the
 // stored response.
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { AppError, bad, sha256 } from '../lib/util.ts';
+import { AppError, bad, conflict, sha256 } from '../lib/util.ts';
 import type { Market, Caller } from '../engine/market.ts';
 import type { Preview } from '../domain/types.ts';
-import { connectingIp, requestCountry } from '../trust/screening.ts';
+import { clientIp, connectingIp, requestCountry } from '../trust/screening.ts';
 import { isCloudflareIp } from '../trust/cloudflare-ips.ts';
 import { handleMcp } from '../mcp/server.ts';
 import type { FakeBull } from '../settlement/fakeBull.ts';
@@ -168,7 +168,10 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
       } catch {
         throw bad('bad_json', 'request body is not valid JSON');
       }
-      if (url.pathname === '/mcp') return await handleMcp(m, req, res, body);
+      const freeTier = () => {
+        if (!limiter.allow(clientIp(req, m.d.cfg.trustedEdge, m.d.cfg.edgeClientIpHeader))) throw new AppError(429, 'rate_limited', `free requests are limited to ${m.d.cfg.freeRequestsPerMinute}/minute${x402 ? '; POST /x402/v1/quotes is pay-per-call and unlimited' : ''}`);
+      };
+      if (url.pathname === '/mcp') return await handleMcp(m, req, res, body, freeTier);
       if (x402 && url.pathname.startsWith('/x402/') && (await x402.handle(req, res, url, body))) return;
       const route = routes.find((r) => r.method === req.method && r.re.test(url.pathname));
       if (!route) {
@@ -182,7 +185,8 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
       } catch {
         throw bad('bad_path', 'malformed path');
       }
-      if (route.limited && !limiter.allow(req.socket.remoteAddress ?? 'unknown')) {
+      // per end client: behind Railway/Cloudflare the TCP peer is a shared proxy, never the client
+      if (route.limited && !limiter.allow(clientIp(req, m.d.cfg.trustedEdge, m.d.cfg.edgeClientIpHeader))) {
         return send(429, { error: { code: 'rate_limited', message: `free requests are limited to ${m.d.cfg.freeRequestsPerMinute}/minute${x402 ? '; POST /x402/v1/quotes is pay-per-call and unlimited' : ''}` } });
       }
       const caller = () => ({ key: m.authenticate(bearer(req)), country: requestCountry(req, m.d.cfg.trustedEdge, m.d.cfg.edgeClientIpHeader) });
@@ -191,10 +195,25 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
         const k = req.headers['idempotency-key'];
         if (typeof k !== 'string' || k.length < 8) throw bad('idempotency_key_required', 'Idempotency-Key header (8+ chars) is required');
         idemKey = sha256(`${caller().key.id}:${req.method}:${url.pathname}:${k}`);
-        const prior = m.d.store.get<{ id: string; status: number; payload: unknown }>('idempotency', idemKey);
-        if (prior) return send(prior.status, prior.payload);
+        // claim the key before running (insert-only, any instance): a concurrent duplicate is told to
+        // retry instead of running the action a second time; a finished one gets the stored response
+        const claim = () => m.d.store.create('idempotency', { id: idemKey!, pending: true, at: m.now });
+        if (!claim()) {
+          const prior = m.d.store.get<{ id: string; pending?: boolean; at?: number; status: number; payload: unknown }>('idempotency', idemKey);
+          if (prior && !prior.pending) return send(prior.status, prior.payload);
+          // a claim left behind by a crash mid-request is abandoned after 5 minutes
+          const stale = prior?.pending && m.now - (prior.at ?? 0) > 5 * 60_000;
+          if (stale) m.d.store.delete('idempotency', idemKey);
+          if (!stale || !claim()) throw conflict('idempotency_in_progress', 'a request with this Idempotency-Key is still running; retry shortly');
+        }
       }
-      const out = await route.h({ req, params, query: url.searchParams, body, caller });
+      let out: unknown;
+      try {
+        out = await route.h({ req, params, query: url.searchParams, body, caller });
+      } catch (e) {
+        if (idemKey) m.d.store.delete('idempotency', idemKey); // failed: the same key may be retried
+        throw e;
+      }
       if (idemKey) m.d.store.put('idempotency', { id: idemKey, status: route.status, payload: JSON.parse(JSON.stringify(out, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))) });
       return send(route.status, out);
     } catch (e) {

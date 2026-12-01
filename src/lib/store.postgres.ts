@@ -15,8 +15,8 @@ const SCHEMA_RE = /^[a-z_][a-z0-9_]{0,62}$/;
 
 type Op =
   | { op: 'init' }
-  | { op: 'get'; coll: string; id: string }
-  | { op: 'put'; coll: string; id: string; body: string; updated: number }
+  | { op: 'get' | 'getForUpdate'; coll: string; id: string }
+  | { op: 'put' | 'create'; coll: string; id: string; body: string; updated: number }
   | { op: 'list'; coll: string }
   | { op: 'delete'; coll: string; id: string }
   | { op: 'audit'; at: number; actor: string; action: string; subject: string | null; payload: string }
@@ -38,6 +38,7 @@ export class PostgresStore implements Store {
   private port: MessagePort;
   private flag: Int32Array;
   private closed = false;
+  private inTx = false;
   private dropSchema: boolean;
   constructor(url: string, opts: PostgresStoreOptions = {}) {
     if (!/^postgres(ql)?:\/\//.test(url)) throw new Error('DATABASE_URL must be a postgres:// URL');
@@ -86,6 +87,23 @@ export class PostgresStore implements Store {
     this.call({ op: 'delete', coll, id });
   }
 
+  create<T extends { id: string }>(coll: string, doc: T): boolean {
+    return this.call<boolean>({ op: 'create', coll, id: doc.id, body: JSON.stringify(doc), updated: Date.now() });
+  }
+
+  update<T extends { id: string }>(coll: string, id: string, fn: (d: T) => void): T | undefined {
+    // the row stays locked from the read to the commit: another instance's update waits, then reads
+    // the new version (no lost writes). Nested in an outer tx(), it simply joins that transaction.
+    const run = () => {
+      const body = this.call<string | null>({ op: 'getForUpdate', coll, id });
+      if (body === null) return undefined;
+      const d = JSON.parse(body) as T;
+      fn(d);
+      return this.put(coll, d);
+    };
+    return this.inTx ? run() : this.tx(run);
+  }
+
   audit(actor: string, action: string, subject: string | null, payload: unknown): void {
     this.call({ op: 'audit', at: Date.now(), actor, action, subject, payload: JSON.stringify(payload ?? null) });
   }
@@ -96,7 +114,9 @@ export class PostgresStore implements Store {
   }
 
   tx<T>(fn: () => T): T {
+    if (this.inTx) return fn(); // nested: part of the outer transaction
     this.call({ op: 'begin' });
+    this.inTx = true;
     try {
       const out = fn();
       this.call({ op: 'commit' });
@@ -104,6 +124,8 @@ export class PostgresStore implements Store {
     } catch (e) {
       this.call({ op: 'rollback' });
       throw e;
+    } finally {
+      this.inTx = false;
     }
   }
 
@@ -162,6 +184,10 @@ async function runWorker() {
         const r = await q('SELECT body FROM docs WHERE coll = $1 AND id = $2', [m.coll, m.id]);
         return r.rows[0]?.body ?? null;
       }
+      case 'getForUpdate': {
+        const r = await q('SELECT body FROM docs WHERE coll = $1 AND id = $2 FOR UPDATE', [m.coll, m.id]);
+        return r.rows[0]?.body ?? null;
+      }
       case 'put':
         await q('INSERT INTO docs (coll, id, body, updated) VALUES ($1, $2, $3, $4) ON CONFLICT (coll, id) DO UPDATE SET body = EXCLUDED.body, updated = EXCLUDED.updated', [m.coll, m.id, m.body, m.updated]);
         return null;
@@ -169,6 +195,10 @@ async function runWorker() {
         // newest first, like SQLite; ties broken by insertion order of the row version (ctid is not stable, so use id)
         const r = await q('SELECT body FROM docs WHERE coll = $1 ORDER BY updated DESC, id DESC', [m.coll]);
         return r.rows.map((x: { body: string }) => x.body);
+      }
+      case 'create': {
+        const r = await q('INSERT INTO docs (coll, id, body, updated) VALUES ($1, $2, $3, $4) ON CONFLICT (coll, id) DO NOTHING', [m.coll, m.id, m.body, m.updated]);
+        return r.rowCount === 1;
       }
       case 'delete':
         await q('DELETE FROM docs WHERE coll = $1 AND id = $2', [m.coll, m.id]);

@@ -22,6 +22,14 @@ export interface Store {
   /** Newest first. */
   list<T>(coll: string, filter?: (d: T) => boolean): T[];
   delete(coll: string, id: string): void;
+  /**
+   * Atomic read-modify-write of one document, safe across instances (Postgres: the row is locked
+   * with SELECT ... FOR UPDATE for the duration). `fn` mutates the document in place and may throw
+   * to abort without writing. Returns the stored document, or undefined if there is none.
+   */
+  update<T extends { id: string }>(coll: string, id: string, fn: (d: T) => void): T | undefined;
+  /** Insert only if (coll, id) is free; true if this call created it. Atomic across instances. */
+  create<T extends { id: string }>(coll: string, doc: T): boolean;
   audit(actor: string, action: string, subject: string | null, payload: unknown): void;
   /** Read the audit log, oldest first. */
   auditLog(filter?: { action?: string | string[]; subject?: string }): AuditRow[];
@@ -69,6 +77,19 @@ export class SqliteStore implements Store {
 
   delete(coll: string, id: string): void {
     this.db.prepare('DELETE FROM docs WHERE coll = ? AND id = ?').run(coll, id);
+  }
+
+  create<T extends { id: string }>(coll: string, doc: T): boolean {
+    const r = this.db.prepare('INSERT INTO docs (coll, id, body, updated) VALUES (?, ?, ?, ?) ON CONFLICT(coll, id) DO NOTHING').run(coll, doc.id, JSON.stringify(doc), Date.now());
+    return Number(r.changes) === 1;
+  }
+
+  update<T extends { id: string }>(coll: string, id: string, fn: (d: T) => void): T | undefined {
+    // one process owns a SQLite file and this runs synchronously: nothing can interleave
+    const d = this.get<T>(coll, id);
+    if (!d) return undefined;
+    fn(d);
+    return this.put(coll, d);
   }
 
   audit(actor: string, action: string, subject: string | null, payload: unknown): void {

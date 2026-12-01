@@ -32,6 +32,8 @@ const C = { jobs: 'jobs', quotes: 'quotes', previews: 'previews', providers: 'pr
 const METER_GRACE_S = 90;
 /** How long a request waits for another instance to release a job/node lock before answering 409. */
 const LOCK_WAIT_MS = 10_000;
+/** A failover candidate was taken by someone else between listing and taking it: try the next one. */
+class NodeTaken extends Error {}
 
 export interface Deps {
   cfg: Config;
@@ -217,7 +219,9 @@ export class Market {
     if (!Array.isArray(body.nodes) || !body.nodes.length || body.nodes.length > 64) throw bad('no_nodes', 'nodes must be a list of 1-64 nodes');
     if (typeof body.region !== 'string' || !body.region || body.region.length > 64) throw bad('bad_region', 'region is required');
     if (body.nodes.some((n) => !n || typeof n !== 'object')) throw bad('bad_node', 'each node must be an object');
-    const existing = this.d.store.list<Provider>(C.providers, (p) => sameAddr(p.wallet, caller.key.wallet))[0];
+    // build the new record from the CURRENT one, on the row-locked copy when it exists, so a launch or
+    // heartbeat from another instance can never be overwritten (a busy node stays busy)
+    const build = (existing: Provider | undefined): Provider => {
     const ids = new Set<string>();
     const nodes: ProviderNode[] = body.nodes.map((n) => {
       if (typeof n.node_id !== 'string' || !n.node_id || ids.has(n.node_id)) throw bad('bad_node', 'node_id must be unique and non-empty');
@@ -254,9 +258,18 @@ export class Market {
       ...(existing?.bond ? { bond: existing.bond } : {}),
       ...(existing?.lastHeartbeatAt ? { lastHeartbeatAt: existing.lastHeartbeatAt } : {}),
     };
-    this.d.store.put(C.providers, p);
+    return p;
+    };
+    const existingId = this.d.store.list<Provider>(C.providers, (x) => sameAddr(x.wallet, caller.key.wallet))[0]?.id;
+    const p = existingId
+      ? this.updateProvider(existingId, (cur) => {
+          const next = build(cur);
+          for (const k of Object.keys(cur)) delete (cur as unknown as Record<string, unknown>)[k];
+          Object.assign(cur, next);
+        })
+      : this.d.store.put(C.providers, build(undefined));
     const floor = this.bondFloor(p);
-    const needBond = !existing?.bond || toRaw(existing.bond.amountUsdg) < toRaw(floor);
+    const needBond = !p.bond || toRaw(p.bond.amountUsdg) < toRaw(floor);
     const bond = !needBond ? null : await this.d.bull.createBond({
       payer: p.wallet,
       payee: this.d.cfg.treasuryAddress,
@@ -326,20 +339,25 @@ export class Market {
   }
 
   async heartbeat(caller: Caller, nodes?: { node_id: string; available?: boolean; price_net_usdg_per_gpu_hour?: string }[]) {
-    const p = this.myProvider(caller);
-    p.lastHeartbeatAt = this.now;
-    const down = (nodes ?? []).filter((u) => u.available === false).map((u) => p.nodes.find((x) => x.nodeId === u.node_id)?.busyJobId).filter((x): x is string => !!x);
-    for (const u of nodes ?? []) {
-      const n = p.nodes.find((x) => x.nodeId === u.node_id);
-      if (!n) continue;
-      if (u.available !== undefined) n.available = u.available;
-      if (u.price_net_usdg_per_gpu_hour) {
-        const raw = toRaw(u.price_net_usdg_per_gpu_hour);
-        if (raw <= 0n) throw bad('bad_price', 'price must be above zero');
-        n.priceNetPerGpuHour = fromRaw(raw);
+    if (nodes !== undefined && (!Array.isArray(nodes) || nodes.length > 64 || nodes.some((u) => !u || typeof u !== 'object'))) throw bad('bad_nodes', 'nodes must be a list of up to 64 objects');
+    let down: string[] = [];
+    const p = this.updateProvider(this.myProvider(caller).id, (fp) => {
+      fp.lastHeartbeatAt = this.now;
+      down = (nodes ?? []).filter((u) => u.available === false).map((u) => fp.nodes.find((x) => x.nodeId === u.node_id)?.busyJobId).filter((x): x is string => !!x);
+      for (const u of nodes ?? []) {
+        const n = fp.nodes.find((x) => x.nodeId === u.node_id);
+        if (!n) continue;
+        if (u.available !== undefined) {
+          if (typeof u.available !== 'boolean') throw bad('bad_nodes', 'available must be true or false');
+          n.available = u.available;
+        }
+        if (u.price_net_usdg_per_gpu_hour) {
+          const raw = toRaw(u.price_net_usdg_per_gpu_hour);
+          if (raw <= 0n) throw bad('bad_price', 'price must be above zero');
+          n.priceNetPerGpuHour = fromRaw(raw);
+        }
       }
-    }
-    this.d.store.put(C.providers, p);
+    });
     // a host that says its node is down mid-job: pause now, in this request, not on a later tick
     for (const jobId of down) await this.locked(`job:${jobId}`, () => this.liveFailureLocked(jobId, 'node reported unavailable'));
     return { ok: true, listed: p.listed, assignments: this.assignments(p) };
@@ -700,17 +718,19 @@ export class Market {
   reserve(caller: Caller, previewId: string, quoteId: string) {
     const q = this.getQuote(quoteId);
     const pv = this.checkPreview(caller, previewId, 'reserve', { quoteId });
-    const p = this.d.store.get<Provider>(C.providers, q.providerId);
-    const n = p?.nodes.find((x) => x.nodeId === q.nodeId);
-    if (!p || !n || !p.listed) throw conflict('inventory_unavailable', 'provider is no longer listed');
-    if (n.busyJobId || (n.reservedUntil && n.reservedUntil > this.now && n.reservedFor !== quoteId)) throw conflict('inventory_unavailable', 'node is no longer available');
-    n.reservedUntil = this.now + this.d.cfg.reserveTtlSeconds * 1000;
-    n.reservedFor = quoteId;
-    n.reservedBy = caller.key.wallet;
-    this.d.store.put(C.providers, p);
+    const until = this.now + this.d.cfg.reserveTtlSeconds * 1000;
+    const p = this.d.store.update<Provider>(C.providers, q.providerId, (fp) => {
+      const n = fp.nodes.find((x) => x.nodeId === q.nodeId);
+      if (!n || !fp.listed) throw conflict('inventory_unavailable', 'provider is no longer listed');
+      if (n.busyJobId || (n.reservedUntil && n.reservedUntil > this.now && n.reservedFor !== quoteId)) throw conflict('inventory_unavailable', 'node is no longer available');
+      n.reservedUntil = until;
+      n.reservedFor = quoteId;
+      n.reservedBy = caller.key.wallet;
+    });
+    if (!p) throw conflict('inventory_unavailable', 'provider is no longer listed');
     this.markPreviewUsed(pv);
     this.recordMutation(caller, 'reserve');
-    return { reserve_id: quoteId, quote_id: quoteId, expires_at: new Date(n.reservedUntil).toISOString() };
+    return { reserve_id: quoteId, quote_id: quoteId, expires_at: new Date(until).toISOString() };
   }
 
   /** A quote stays valid past its 60 s TTL while its node is held for this wallet (reserve or x402 hold). */
@@ -735,7 +755,8 @@ export class Market {
     const { q } = this.checkHoldable(quoteId);
     const until = this.now + this.d.cfg.reserveTtlSeconds * 1000;
     this.updateProvider(q.providerId, (p) => {
-      const n = p.nodes.find((x) => x.nodeId === q.nodeId)!;
+      const n = p.nodes.find((x) => x.nodeId === q.nodeId);
+      if (!n || !p.listed || n.busyJobId || (n.reservedUntil && n.reservedUntil > this.now && n.reservedFor !== quoteId)) throw conflict('inventory_unavailable', 'node is no longer available');
       n.reservedUntil = until;
       n.reservedFor = quoteId;
       n.reservedBy = wallet.toLowerCase();
@@ -759,15 +780,24 @@ export class Market {
   private async launchLocked(caller: Caller, req: { preview_id?: string; workload?: Workload }, q: Quote) {
     const quoteId = q.id;
     const preview = this.checkPreview(caller, req.preview_id, 'launch', { quoteId });
-    const p = this.d.store.get<Provider>(C.providers, q.providerId);
-    const n = p?.nodes.find((x) => x.nodeId === q.nodeId);
-    if (!p || !n || !p.listed) throw conflict('inventory_unavailable', 'provider is no longer listed');
-    if (n.busyJobId || (n.reservedUntil && n.reservedUntil > this.now && n.reservedFor !== quoteId)) throw conflict('inventory_unavailable', 'node is no longer available');
-    if (n.reservedUntil && n.reservedUntil > this.now && n.reservedBy && !sameAddr(n.reservedBy, caller.key.wallet)) throw conflict('inventory_unavailable', 'node is held for another wallet');
-    if (!p.bond) throw conflict('inventory_unavailable', 'provider bond missing');
+    const jobId = newId('job');
+    // check and take the node on the row-locked copy: no other instance can take it in between
+    const p = this.d.store.update<Provider>(C.providers, q.providerId, (fp) => {
+      const n = fp.nodes.find((x) => x.nodeId === q.nodeId);
+      if (!n || !fp.listed) throw conflict('inventory_unavailable', 'provider is no longer listed');
+      if (n.busyJobId || (n.reservedUntil && n.reservedUntil > this.now && n.reservedFor !== quoteId)) throw conflict('inventory_unavailable', 'node is no longer available');
+      if (n.reservedUntil && n.reservedUntil > this.now && n.reservedBy && !sameAddr(n.reservedBy, caller.key.wallet)) throw conflict('inventory_unavailable', 'node is held for another wallet');
+      if (!fp.bond) throw conflict('inventory_unavailable', 'provider bond missing');
+      n.busyJobId = jobId;
+      delete n.reservedUntil;
+      delete n.reservedFor;
+      delete n.reservedBy;
+    });
+    if (!p) throw conflict('inventory_unavailable', 'provider is no longer listed');
+    const n = p.nodes.find((x) => x.nodeId === q.nodeId)!;
 
     const job: Job = {
-      id: newId('job'),
+      id: jobId,
       state: 'reserved',
       buyer: caller.key.wallet,
       apiKeyId: caller.key.id,
@@ -798,13 +828,8 @@ export class Market {
       createdAt: this.now,
       updatedAt: this.now,
     };
-    transition(job, 'bond_ready', 'attesta', `provider bond ${p.bond.agreementId} verified`, this.now);
-    // Hold the node before any await so a concurrent launch cannot take it; roll back on failure.
-    n.busyJobId = job.id;
-    delete n.reservedUntil;
-    delete n.reservedFor;
-    delete n.reservedBy;
-    this.d.store.put(C.providers, p);
+    transition(job, 'bond_ready', 'attesta', `provider bond ${p.bond!.agreementId} verified`, this.now);
+    // the node is already held for this job (above); release it if preparing the streams fails
     try {
       const feeTotal = toRaw(q.lineItems.attestaFeeUsdg);
       job.streams.push(await this.prepareStream(job, 'fee', this.d.cfg.treasuryAddress, fromRaw(feeTotal), q.plannedIntervals * q.intervalSeconds));
@@ -812,10 +837,10 @@ export class Market {
       job.intervals.push({ index: 0, providerId: p.id, netUsdg: fromRaw(netPerInterval), state: 'awaiting_funding', votes: [] });
       job.streams.push(await this.prepareStream(job, 'slice:0', p.payoutWallet, fromRaw(netPerInterval), q.intervalSeconds, 0));
     } catch (e) {
-      const fresh = this.d.store.get<Provider>(C.providers, p.id)!;
-      const fn = fresh.nodes.find((x) => x.nodeId === n.nodeId);
-      if (fn?.busyJobId === job.id) delete fn.busyJobId;
-      this.d.store.put(C.providers, fresh);
+      this.updateProvider(p.id, (fp) => {
+        const fn = fp.nodes.find((x) => x.nodeId === n.nodeId);
+        if (fn?.busyJobId === job.id) delete fn.busyJobId;
+      });
       throw e;
     }
     this.d.store.put(C.jobs, job);
@@ -870,8 +895,8 @@ export class Market {
       if (problem) throw bad('stream_mismatch', `stream ${body.stream_id} does not match: ${problem}`);
       // it must be the stream Attesta prepared, not an older one that happens to match
       if (s.preparedAt && onchain.start < Math.floor(s.preparedAt / 1000) - 60) throw bad('stream_mismatch', 'stream started before Attesta prepared it');
-      if (this.d.store.get(C.usedStreams, body.stream_id)) throw conflict('stream_reused', 'stream id already used');
-      this.d.store.put(C.usedStreams, { id: body.stream_id, jobId: job.id, key: s.key });
+      // claim the stream id atomically (insert-only): two jobs, on any instance, can never both claim it
+      if (!this.d.store.create(C.usedStreams, { id: body.stream_id, jobId: job.id, key: s.key })) throw conflict('stream_reused', 'stream id already used');
       s.status = onchain.paused ? 'paused' : 'active';
       s.streamId = body.stream_id;
       s.txHashes = body.tx_hashes ?? [];
@@ -879,8 +904,14 @@ export class Market {
       s.start = onchain.start;
       s.end = onchain.end;
       s.steps = [];
-      await this.onStreamFunded(job, s);
-      this.d.store.put(C.jobs, job);
+      try {
+        await this.onStreamFunded(job, s);
+        this.d.store.put(C.jobs, job);
+      } catch (e) {
+        // nothing was recorded for the job: release the claim so the buyer can confirm this stream again
+        this.d.store.delete(C.usedStreams, body.stream_id);
+        throw e;
+      }
       return this.jobView(job);
     });
   }
@@ -902,11 +933,11 @@ export class Market {
     });
   }
 
+  /** Atomic read-modify-write of a provider (row-locked on Postgres): no instance overwrites another's change. */
   private updateProvider(id: string, fn: (p: Provider) => void): Provider {
-    const p = this.d.store.get<Provider>(C.providers, id);
+    const p = this.d.store.update<Provider>(C.providers, id, fn);
     if (!p) throw notFound('provider');
-    fn(p);
-    return this.d.store.put(C.providers, p);
+    return p;
   }
 
   private async onStreamFunded(job: Job, s: StreamRef) {
@@ -1199,17 +1230,33 @@ export class Market {
     const interrupted = job.intervals.at(-1)!;
     const extra = interrupted.state === 'streaming' ? toRaw(interrupted.netUsdg) : 0n;
     const fits = toRaw(job.authorizedUsdg) + extra <= effectiveJobCap(policy);
-    const next = options[0];
-    if (!next || remaining <= 0 || !fits) {
+    // take the first option that is still free on the row-locked copy (another instance may have taken it)
+    let next: (typeof options)[number] | undefined;
+    let np: Provider | undefined;
+    for (const o of remaining > 0 && fits ? options : []) {
+      let taken: Provider | undefined;
+      try {
+        taken = this.d.store.update<Provider>(C.providers, o.provider_id, (x) => {
+          const n = x.nodes.find((y) => y.nodeId === o.node_id);
+          if (!n || !x.listed || n.busyJobId || (n.reservedUntil && n.reservedUntil > this.now)) throw new NodeTaken();
+          n.busyJobId = job.id;
+        });
+      } catch (e) {
+        if (e instanceof NodeTaken) continue;
+        throw e;
+      }
+      if (taken) {
+        next = o;
+        np = taken;
+        break;
+      }
+    }
+    if (!next || !np) {
       if (job.state !== 'paused' && job.state !== 'degraded') transition(job, 'paused', 'attesta', reason, this.now);
       await this.beginClose(job, `${reason}; no qualifying replacement host`);
       return;
     }
     if (job.state === 'paused' || job.state === 'degraded') transition(job, 'failover', 'attesta', `${reason}; moving to ${next.provider_id}`, this.now);
-    const np = this.updateProvider(next.provider_id, (x) => {
-      const n = x.nodes.find((y) => y.nodeId === next.node_id);
-      if (n) n.busyJobId = job.id;
-    });
     job.failovers.push({ from: job.providerId, to: np.id, at: this.now, reason });
     if (extra > 0n) job.authorizedUsdg = fromRaw(toRaw(job.authorizedUsdg) + extra);
     job.providerId = np.id;
@@ -1299,13 +1346,10 @@ export class Market {
   }
 
   private freeNode(job: Job) {
-    for (const p of this.d.store.list<Provider>(C.providers)) {
-      let changed = false;
-      for (const n of p.nodes) if (n.busyJobId === job.id) {
-        delete n.busyJobId;
-        changed = true;
-      }
-      if (changed) this.d.store.put(C.providers, p);
+    for (const p of this.d.store.list<Provider>(C.providers, (x) => x.nodes.some((n) => n.busyJobId === job.id))) {
+      this.updateProvider(p.id, (fp) => {
+        for (const n of fp.nodes) if (n.busyJobId === job.id) delete n.busyJobId;
+      });
     }
   }
 

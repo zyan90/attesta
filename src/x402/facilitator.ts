@@ -211,9 +211,8 @@ export class Facilitator {
   async settle(p: PaymentPayload): Promise<SettlementResponse> {
     const a = p.payload.permit2Authorization;
     const key = `${a.from.toLowerCase()}:${BigInt(a.nonce)}`;
-    // claim the nonce locally first so two concurrent requests cannot both settle it
-    if (this.store.get('x402_nonces', key)) return { success: false, errorReason: 'invalid_payload', transaction: '', network: X402.network, payer: a.from };
-    this.store.put('x402_nonces', { id: key, at: this.clock.now() });
+    // claim the nonce first, atomically (insert-only), so two requests, on any instance, cannot both settle it
+    if (!this.store.create('x402_nonces', { id: key, at: this.clock.now() })) return { success: false, errorReason: 'invalid_payload', transaction: '', network: X402.network, payer: a.from };
     try {
       const hash = await this.chain.settle(p);
       this.store.put('x402_payments', { id: hash, payer: a.from.toLowerCase(), amount: a.permitted.amount, to: a.witness.to, at: this.clock.now() });

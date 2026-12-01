@@ -100,8 +100,10 @@ try {
     if (['settled', 'refunded', 'credit_issued', 'expired'].includes(job.state)) break;
     await sleep(2000);
   }
-  if (job.state !== 'settled') throw new Error(`job ended in ${job.state} (${job.close_reason})`);
-  if (job.verified_intervals !== q.planned_intervals) throw new Error(`only ${job.verified_intervals}/${q.planned_intervals} intervals verified`);
+  // on failure, say why: the close reason and the job's state history (UTC)
+  const why = () => `close_reason=${JSON.stringify(job.close_reason ?? null)} history=${JSON.stringify((job.history ?? []).map((h: any) => `${h.at_utc ?? h.at} ${h.from}->${h.to} by ${h.actor}: ${h.reason}`))}`;
+  if (job.state !== 'settled') throw new Error(`job ended in ${job.state}; ${why()}`);
+  if (job.verified_intervals !== q.planned_intervals) throw new Error(`only ${job.verified_intervals}/${q.planned_intervals} intervals verified; ${why()}`);
   const r: any = await buyer.receipts.get(job.id);
   log(`SETTLED. receipt ${r.receipt_hash}`);
   console.log(JSON.stringify({ amounts: r.amounts, streams: r.bull.streams.map((s: any) => [s.key, s.vested_usdg, s.status]), intervals: r.intervals.map((i: any) => [i.index, i.state, i.meter?.body?.utilization_sm_avg]) }, null, 2));

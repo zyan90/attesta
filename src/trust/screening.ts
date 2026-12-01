@@ -63,6 +63,20 @@ export function connectingIp(req: Pick<IncomingMessage, 'headers' | 'socket'>, c
 }
 
 /**
+ * The end client's IP, for per-client limits. Behind Cloudflare the connecting IP is a shared edge,
+ * so CF-Connecting-IP is used, but only when the connection really came from Cloudflare; anywhere
+ * else a client-sent CF-Connecting-IP is ignored. Falls back to the platform's verified client IP.
+ */
+export function clientIp(req: Pick<IncomingMessage, 'headers' | 'socket'>, edge: TrustedEdge, clientIpHeader = ''): string {
+  const peer = connectingIp(req, clientIpHeader);
+  if (edge === 'cloudflare' && isCloudflareIp(peer)) {
+    const cf = one(req.headers['cf-connecting-ip'])?.trim();
+    if (cf && cf.length <= 45 && /^[0-9a-fA-F:.]+$/.test(cf)) return cf;
+  }
+  return peer ?? 'unknown';
+}
+
+/**
  * The client country, or null when it cannot be trusted. Only Cloudflare's CF-IPCountry is read,
  * and only when the connecting IP is in Cloudflare's published ranges. Generic headers such as
  * x-country-code are never trusted. `clientIpHeader` names a header that the hosting platform's
