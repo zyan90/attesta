@@ -9,14 +9,101 @@ All times in this document and in the services are UTC.
 | `attesta` (API) | `node src/main.ts` | yes, behind Cloudflare | serves HTTP, never ticks in live mode; refuses to start unless all three verifier seats are healthy |
 | `attesta-worker` | `node src/worker-main.ts` | **no** (opens no port) | config file `railway.worker.toml` (no HTTP healthcheck); BULL_MODE=http only; same variables as the API. Run 1-2 replicas: only the holder of the leader lease ticks, a standby takes over within 30 s |
 | `verifier-0` (Attesta seat) | `node daemons/verifier.ts` | **no** | `VERIFIER_SEAT=0`, the disclosed Attesta seat |
-| `verifier-1` | `node daemons/verifier.ts` | **no** | `VERIFIER_SEAT=1`, independent seat |
-| `verifier-2` | `node daemons/verifier.ts` | **no** | `VERIFIER_SEAT=2`, independent seat |
+| `verifier-1`, `verifier-2` | run by independent operators (not in this project) | **no** | their URLs and addresses go in `VERIFIER_URLS` |
 | `attesta-indexer` | `Dockerfile.indexer` (config file `railway.indexer.toml`) | **no** | Ponder (`indexer/`); variables in `indexer/.env.example` (`PONDER_RPC_URL_4663` = a dedicated RPC, `DATABASE_URL`, `DATABASE_SCHEMA`). Set `INDEXER_URL=http://attesta-indexer.railway.internal:42069` on the API and the worker. `/ready` is 503 until the backfill is done; funding answers 503 `indexer_lagging` until then |
 | Postgres | Railway plugin | no | `DATABASE_URL` for the API and the indexer |
 
 The API, the worker and the three verifier seats build from the same repository and Dockerfile; only the start command and variables differ.
 Give the verifier and indexer services **no public domain**: they are reached over Railway's private network
 (`http://<service>.railway.internal:<port>`).
+
+<!-- railway-vars:start -->
+## Variables per service
+
+Names only: set the values in Railway, and seal secrets (🔒). Generated from `scripts/railway-services.ts`, which is also what `npm run preflight -- --railway` checks. Inside a service it checks that service (`RAILWAY_SERVICE_NAME`); locally it checks all of them, or one with `--service <name>`. Values are never printed.
+
+### `attesta`: API (REST, MCP, x402)
+
+Start: node src/main.ts (Dockerfile, railway.toml). Public domain: **yes, only through Cloudflare** (below).
+
+| Variable | Value |
+|---|---|
+| `BULL_MODE` | http |
+| `DATABASE_URL` | ${{Postgres.DATABASE_URL}} |
+| `ROBINHOOD_RPC_URL` 🔒 | a dedicated mainnet RPC (Alchemy) |
+| `EXECUTOR_SIGNER` | turnkey:<organizationId>:<0xwalletAccount> (docs/keys.md) |
+| `TREASURY_ADDRESS` | 0x... (receives fees; a wallet Attesta controls) |
+| `VERIFIER_URLS` | seat 0,1,2 URLs, e.g. http://${{verifier-0.RAILWAY_PRIVATE_DOMAIN}}:8081,<seat 1 URL>,<seat 2 URL> |
+| `ATTESTA_SEAT_ADDRESS` | the address verifier-0 prints at start-up |
+| `VERIFIER_TOKEN` 🔒 | ${{shared.VERIFIER_TOKEN}} (24+ random characters) |
+| `INDEXER_URL` | http://${{attesta-indexer.RAILWAY_PRIVATE_DOMAIN}}:42069 |
+| `TRUSTED_EDGE` | cloudflare |
+| `BLOCKED_COUNTRIES` | ISO codes from counsel, e.g. KP,IR,SY,CU |
+| `EDGE_CLIENT_IP_HEADER` | x-real-ip |
+| `CORS_ORIGINS` | https://<app domain>,https://<vercel project>-*-<vercel team>.vercel.app |
+| `TURNKEY_API_PUBLIC_KEY`, `TURNKEY_API_PRIVATE_KEY` 🔒 | for `turnkey:` signers (or `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` 🔒 for `aws-kms:`), docs/keys.md |
+
+### `attesta-worker`: worker (ticks, pauses, settlement); leader lease, 1-2 replicas
+
+Start: node src/worker-main.ts (railway.worker.toml). Public domain: **no** (private network only).
+
+| Variable | Value |
+|---|---|
+| `BULL_MODE` | http |
+| `DATABASE_URL` | ${{Postgres.DATABASE_URL}} |
+| `ROBINHOOD_RPC_URL` 🔒 | a dedicated mainnet RPC (Alchemy) |
+| `EXECUTOR_SIGNER` | turnkey:<organizationId>:<0xwalletAccount> (docs/keys.md) |
+| `TREASURY_ADDRESS` | 0x... (receives fees; a wallet Attesta controls) |
+| `VERIFIER_URLS` | seat 0,1,2 URLs, e.g. http://${{verifier-0.RAILWAY_PRIVATE_DOMAIN}}:8081,<seat 1 URL>,<seat 2 URL> |
+| `ATTESTA_SEAT_ADDRESS` | the address verifier-0 prints at start-up |
+| `VERIFIER_TOKEN` 🔒 | ${{shared.VERIFIER_TOKEN}} (24+ random characters) |
+| `INDEXER_URL` | http://${{attesta-indexer.RAILWAY_PRIVATE_DOMAIN}}:42069 |
+| `TRUSTED_EDGE` | cloudflare |
+| `BLOCKED_COUNTRIES` | ISO codes from counsel, e.g. KP,IR,SY,CU |
+| `TURNKEY_API_PUBLIC_KEY`, `TURNKEY_API_PRIVATE_KEY` 🔒 | for `turnkey:` signers (or `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` 🔒 for `aws-kms:`), docs/keys.md |
+
+### `attesta-indexer`: Ponder index of the pinned Bull contracts
+
+Start: Dockerfile.indexer (railway.indexer.toml). Public domain: **no** (private network only).
+
+| Variable | Value |
+|---|---|
+| `PONDER_RPC_URL_4663` 🔒 | a dedicated mainnet RPC with eth_getLogs (Alchemy) |
+| `DATABASE_URL` | ${{Postgres.DATABASE_URL}} |
+| `DATABASE_SCHEMA` | attesta_indexer |
+
+### `verifier-0`: Attesta's disclosed verifier seat
+
+Start: node daemons/verifier.ts (Dockerfile.verifier). Public domain: **no** (private network only).
+
+| Variable | Value |
+|---|---|
+| `VERIFIER_SEAT` | 0 |
+| `VERIFIER_PRIVATE_KEY` 🔒 | this seat's own persistent key |
+| `VERIFIER_TOKEN` 🔒 | ${{shared.VERIFIER_TOKEN}} |
+
+Postgres: add the Railway **Postgres** plugin. The API, the worker and the indexer reference it with `${{Postgres.DATABASE_URL}}`. Put `VERIFIER_TOKEN` in Railway's shared variables and reference it as `${{shared.VERIFIER_TOKEN}}` on the API, the worker and `verifier-0`.
+
+## Cloudflare (required in live mode)
+
+The API reads a buyer's country only from Cloudflare (`CF-IPCountry` on a connection from a Cloudflare IP). In live mode it **refuses every request that did not come through Cloudflare** with 403 `direct_access_refused`. That covers the `*.up.railway.app` address too, so nobody can bypass the country check. `GET /v1/health` (Railway's own check) and the token-protected `/metrics` stay reachable.
+
+1. In Railway, open the `attesta` service, then Settings, then Networking, and add the custom domain `api.<your domain>`. Railway shows a CNAME target.
+2. In Cloudflare DNS, add `CNAME api -> <that target>` with the proxy **on** (orange cloud).
+3. Under SSL/TLS, set the encryption mode to **Full (strict)**. Railway serves a valid certificate for the custom domain. Check that the domain shows as active in Railway before switching to strict; if it does not issue while proxied, set the record to DNS only until it does, then turn the proxy back on.
+4. On `attesta`, set `TRUSTED_EDGE=cloudflare` and `EDGE_CLIENT_IP_HEADER=x-real-ip`. Railway's proxy overwrites `X-Real-IP` with the connecting address, which is then a Cloudflare IP.
+5. Check: `curl https://api.<your domain>/v1/health` shows `"via_cloudflare": true` and your country. `curl https://<service>.up.railway.app/v1/skus` gets 403 `direct_access_refused` once `BULL_MODE=http`.
+
+## Browser app (Vercel)
+
+`CORS_ORIGINS` on `attesta` lists the production origin and, for preview deployments, one pattern with a single `*`, for example:
+
+```
+CORS_ORIGINS=https://app.<your domain>,https://<vercel project>-*-<vercel team>.vercel.app
+```
+
+The `*` matches letters, digits and dashes only, never a dot. A pattern needs a fixed prefix of at least 3 characters, so `https://*.vercel.app` is refused. A bare `*` is refused in live mode.
+<!-- railway-vars:end -->
 
 ## Verifier seats
 
@@ -35,7 +122,7 @@ Per seat, set:
 
 On the API, set:
 
-- `VERIFIER_URLS` = `http://verifier-0.railway.internal:8081,http://verifier-1.railway.internal:8081,http://verifier-2.railway.internal:8081`
+- `VERIFIER_URLS` = `http://${{verifier-0.RAILWAY_PRIVATE_DOMAIN}}:8081,<seat 1 operator URL>,<seat 2 operator URL>` (seats 1 and 2 are run by independent operators)
   (seat 0 first)
 - `ATTESTA_SEAT_ADDRESS` = the address seat 0 prints at start-up
 - `VERIFIER_TOKEN` = the same value as on the seats

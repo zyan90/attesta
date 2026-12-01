@@ -238,10 +238,16 @@ test('a sanctioned or geo-blocked payer is refused after verify and before settl
     assert.equal(((await r.json()) as any).error.code, 'sanctions_blocked');
     // live: no trusted country -> blocked before settlement too
     w.app.market.d.sanctions = new LayeredSource(new DenylistSource([]), null);
-    w.app.cfg.x402.mode = 'http'; // only the geo strictness reads this here
-    const g = await paidRaw(w, '/x402/v1/quotes', QUOTE, await pay());
+    const payment = await pay();
+    w.app.cfg.x402.mode = 'http'; // only the geo strictness and the Cloudflare-only gate read this here
+    w.app.cfg.edgeClientIpHeader = 'x-real-ip';
+    const send = (ip: string) => fetch(w.url + '/x402/v1/quotes', { method: 'POST', headers: { 'content-type': 'application/json', 'payment-signature': payment, 'x-real-ip': ip }, body: JSON.stringify(QUOTE) });
+    const g = await send('104.16.0.1'); // through Cloudflare, no country
     assert.equal(g.status, 403);
     assert.equal(((await g.json()) as any).error.code, 'geo_blocked');
+    const d = await send('8.8.8.8'); // not through Cloudflare
+    assert.equal(d.status, 403);
+    assert.equal(((await d.json()) as any).error.code, 'direct_access_refused');
     assert.equal(chain.settled.length, 0, 'nothing was settled');
     assert.equal(await chain.balanceOf(X402.asset, agent.address), 5_000_000n);
   } finally {

@@ -321,7 +321,9 @@ function validate(cfg: Config): Config {
   if (!Number.isFinite(cfg.indexerMaxLagSeconds) || cfg.indexerMaxLagSeconds < 1 || cfg.indexerMaxLagSeconds > 3600) fail('INDEXER_MAX_LAG_SECONDS must be 1-3600');
   // key formats only; which keys a mode requires is enforced at boot (app.ts). Never echo key values.
   const key = /^0x[0-9a-fA-F]{64}$/;
-  if (cfg.corsOrigins.some((o) => o !== '*' && !/^https?:\/\/[A-Za-z0-9.-]+(:\d{1,5})?$/.test(o))) fail('CORS_ORIGINS must be exact origins like https://app.example.com (no paths), comma-separated');
+  // a preview pattern has one * after a fixed prefix of 3+ characters and before a dotted suffix: https://attesta-*-team.vercel.app
+  const corsPattern = (o: string) => /^https:\/\/[A-Za-z0-9.-]{3,}\*[A-Za-z0-9-]*\.[A-Za-z0-9.-]+(:\d{1,5})?$/.test(o) && o.split('*').length === 2;
+  if (cfg.corsOrigins.some((o) => o !== '*' && !corsPattern(o) && !/^https?:\/\/[A-Za-z0-9.-]+(:\d{1,5})?$/.test(o))) fail('CORS_ORIGINS must be exact origins like https://app.example.com (no paths), comma-separated');
   if (cfg.sentryDsn && !/^https:\/\/[^@\s]+@[^/\s]+\/\d+$/.test(cfg.sentryDsn)) fail('SENTRY_DSN must look like https://<key>@<host>/<projectId>');
   if (cfg.metricsToken && cfg.metricsToken.length < 16) fail('METRICS_TOKEN must be at least 16 characters');
   if (cfg.verifierToken && cfg.verifierToken.length < 24) fail('VERIFIER_TOKEN must be at least 24 characters');

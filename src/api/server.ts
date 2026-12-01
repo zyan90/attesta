@@ -49,11 +49,30 @@ class StoreLimiter {
   }
 }
 
-/** Browser CORS: an exact-origin allowlist (CORS_ORIGINS); `*` only outside live modes (refused at boot). */
+/**
+ * Browser CORS: an allowlist (CORS_ORIGINS) of exact origins, plus patterns with one `*` for preview
+ * deployments (e.g. https://attesta-*-team.vercel.app; the `*` matches letters, digits and dashes only,
+ * never a dot). A bare `*` is accepted only outside live modes (refused at boot).
+ */
 const CORS_ALLOW_HEADERS = 'authorization, content-type, idempotency-key, payment-signature, x-api-key';
 const CORS_EXPOSE_HEADERS = 'PAYMENT-REQUIRED, PAYMENT-RESPONSE, Date';
 export function corsAllowed(origin: string, allow: string[]): boolean {
-  return allow.includes('*') || allow.includes(origin.replace(/\/$/, ''));
+  const o = origin.replace(/\/$/, '').toLowerCase();
+  return allow.some((a) => {
+    if (a === '*') return true;
+    if (!a.includes('*')) return a.toLowerCase() === o;
+    const [pre, post] = a.toLowerCase().split('*') as [string, string];
+    return o.length > pre.length + post.length && o.startsWith(pre) && o.endsWith(post) && /^[a-z0-9-]+$/.test(o.slice(pre.length, o.length - post.length));
+  });
+}
+
+/**
+ * Live mode behind Cloudflare: a request that did not come through Cloudflare (e.g. straight to the
+ * *.up.railway.app host) is refused, so the country check can never be bypassed. Health (Railway's own
+ * check) and the bearer-protected metrics stay reachable.
+ */
+export function cloudflareOnly(cfg: Market['d']['cfg']): boolean {
+  return cfg.trustedEdge === 'cloudflare' && !cfg.testnetUntrustedEdge && (cfg.bullMode === 'http' || cfg.x402.mode === 'http');
 }
 
 export function previewView(p: Preview) {
@@ -166,6 +185,9 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
       res.end(JSON.stringify(payload, (_k, v) => (typeof v === 'bigint' ? v.toString() : v)));
     };
     try {
+      if (cloudflareOnly(m.d.cfg) && url.pathname !== '/v1/health' && url.pathname !== '/metrics' && !isCloudflareIp(connectingIp(req, m.d.cfg.edgeClientIpHeader))) {
+        return send(403, { error: { code: 'direct_access_refused', message: 'requests must come through Cloudflare' } });
+      }
       // CORS: requests without an Origin (servers, agents, curl) are not affected; a browser origin
       // must be on the allowlist, and a disallowed one is refused outright
       const origin = req.headers.origin;

@@ -3,6 +3,8 @@
 //   node scripts/preflight.ts --pins        only the Bull pin check (CI): LOCKED.bull addresses and
 //                                           sdkSha256 against https://www.bull.family/api/v1/trust
 //   ... --pins --trust-file <path>          the same check against a saved trust document (tests)
+//   npm run preflight -- --railway [--service attesta|attesta-worker|attesta-indexer|verifier-0]
+//                                           required Railway variables per service (names only)
 // Prints addresses and hashes only; never a key, token or connection string.
 process.env.TZ = 'UTC';
 import { createHash } from 'node:crypto';
@@ -21,6 +23,7 @@ import { RemotePanel } from '../src/trust/panel.ts';
 import { isVaultSpec, parseSignerSpec } from '../src/settlement/signerPort.ts';
 import { checkAwsCredentials, checkTurnkeyCredentials } from '../src/settlement/vault.ts';
 import { YenteSource } from '../src/trust/yente.ts';
+import { RAILWAY_SERVICES, missingVars, serviceFromName, type RailwayService } from './railway-services.ts';
 import { CLOUDFLARE_IPV4, CLOUDFLARE_IPV6, CLOUDFLARE_SNAPSHOT_UTC } from '../src/trust/cloudflare-ips.ts';
 
 type Level = 'PASS' | 'WARN' | 'FAIL' | 'SKIP';
@@ -77,6 +80,20 @@ ${fails ? `${fails} blocker(s): not ready for a live start.` : 'No blockers for 
 
 if (argv.includes('--pins')) {
   await pinChecks();
+  report();
+}
+// --railway [--service <name>]: which required variables (names only) each Railway service is missing.
+// Inside a service RAILWAY_SERVICE_NAME picks it; locally, with no service, every service is checked
+// against the current environment.
+if (argv.includes('--railway')) {
+  const i = argv.indexOf('--service');
+  const named = i >= 0 ? argv[i + 1] : process.env.RAILWAY_SERVICE_NAME;
+  const svc = serviceFromName(named);
+  if (named && !svc) add('FAIL', 'railway service', `"${named}" is not one of ${Object.keys(RAILWAY_SERVICES).join(', ')}`);
+  for (const s of svc ? [svc] : (Object.keys(RAILWAY_SERVICES) as RailwayService[])) {
+    const miss = missingVars(s, process.env);
+    add(miss.length ? 'FAIL' : 'PASS', `railway ${s}`, miss.length ? `missing: ${miss.join(', ')}` : `required variables set (${RAILWAY_SERVICES[s].publicDomain ? 'public, behind Cloudflare' : 'private network only'})`);
+  }
   report();
 }
 if (!live.bull && !live.x402 && !live.akash) add('WARN', 'modes', 'everything is simulated (fake/off): nothing touches real funds');

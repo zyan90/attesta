@@ -149,9 +149,15 @@ test('API: in live mode a request without a trusted country is blocked', async (
   try {
     await w.addProvider();
     assert.equal(geoDenied(await previewWith(w, {})), false, 'fake mode: unknown country is allowed');
-    w.app.cfg.bullMode = 'http'; // only the geo strictness reads this during a preview
-    assert.equal(geoDenied(await previewWith(w, {})), true, 'live: no country = blocked');
-    assert.equal(geoDenied(await previewWith(w, { 'x-country-code': 'US', 'cf-ipcountry': 'US' })), true, 'live: spoofed headers do not help');
+    w.app.cfg.bullMode = 'http'; // only the geo strictness and the Cloudflare-only gate read this here
+    w.app.cfg.edgeClientIpHeader = 'x-real-ip';
+    // through Cloudflare but with no usable country (none, XX unknown, T1 Tor): blocked
+    assert.equal(geoDenied(await previewWith(w, { 'x-real-ip': CF_IP })), true, 'live: no country = blocked');
+    assert.equal(geoDenied(await previewWith(w, { 'x-real-ip': CF_IP, 'cf-ipcountry': 'XX' })), true, 'live: XX = blocked');
+    assert.equal(geoDenied(await previewWith(w, { 'x-real-ip': CF_IP, 'cf-ipcountry': 'T1' })), true, 'live: Tor = blocked');
+    assert.equal(geoDenied(await previewWith(w, { 'x-real-ip': CF_IP, 'cf-ipcountry': 'DE' })), false, 'live: a trusted, allowed country passes');
+    // not through Cloudflare at all (spoofed headers included): refused at the door
+    await assert.rejects(previewWith(w, { 'x-real-ip': '8.8.8.8', 'x-country-code': 'US', 'cf-ipcountry': 'US' }), /requests must come through Cloudflare/);
   } finally {
     await w.close();
   }
