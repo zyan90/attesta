@@ -5,7 +5,7 @@ Attesta (zyan90/attesta) is an onchain-first H100/H200 marketplace on Robinhood 
 ## Locked (do not change without an explicit owner decision)
 
 - Chain 4663, USDG 0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168
-- Bull contract pins and SDK hash live in `LOCKED.bull` in `src/config.ts` (previous pins in `LOCKED.bull.previous`); CI checks them daily
+- Bull contract pins and SDK hash live in `LOCKED.bull` in `src/config.ts` (previous pins in `LOCKED.bull.previous`); CI checks them daily (a contract drift blocks; an SDK-only drift is a warning, since Attesta never runs the SDK)
 - Take 5% default, 3% for bonded_attested direct hosts; $1,000 USDG job cap until Bull is audited
 - Trust classes: aggregated, bonded_attested, confidential
 - 2-of-3 verifier panel, one seat openly held by Attesta

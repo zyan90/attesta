@@ -57,7 +57,9 @@ async function pinChecks() {
     else if (p.drift.length) {
       for (const d of p.drift) add('FAIL', 'Bull contract pins', `${d.contract}: pinned ${d.pinned}, Bull now lists ${d.current ?? 'nothing'}${d.pinnedIsPrevious ? ' (pinned address is listed as a PREVIOUS deployment: Bull redeployed)' : ''} — a product decision, pins are never changed silently`);
     } else add('PASS', 'Bull contract pins', `escrow, agreement, stream match ${src}`);
-    add(p.sdkMatches ? 'PASS' : 'FAIL', 'Bull SDK hash', p.sdkMatches ? `${LOCKED.bull.sdkSha256.slice(0, 12)}… matches` : `Bull serves ${String(t.sdk?.sha256 ?? 'no hash').slice(0, 64)}, pinned ${LOCKED.bull.sdkSha256} — review the SDK before repinning`);
+    // Attesta never runs Bull's SDK (it uses the REST API and checks every transaction against the pinned
+    // contracts itself), so an SDK change is a warning to review, not a blocker; a contract change still is
+    add(p.sdkMatches ? 'PASS' : 'WARN', 'Bull SDK hash', p.sdkMatches ? `${LOCKED.bull.sdkSha256.slice(0, 12)}… matches` : `Bull serves ${String(t.sdk?.sha256 ?? 'no hash').slice(0, 64)}, pinned ${LOCKED.bull.sdkSha256}: Attesta does not run the SDK; review the change and repin when convenient`);
   } catch (e) {
     add('FAIL', 'Bull contract pins', `could not read ${src}: ${(e as Error).message.split(String.fromCharCode(10))[0]}`);
   }

@@ -1,5 +1,6 @@
 // CI's Bull pin check (node scripts/preflight.ts --pins), run here against the saved trust fixture:
-// it passes on the snapshot of Bull's /api/v1/trust and fails on any address or SDK hash drift,
+// it passes on the snapshot of Bull's /api/v1/trust, fails on any contract address drift, and warns on
+// an SDK hash drift (Attesta does not run the SDK),
 // without printing anything secret.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -49,12 +50,19 @@ test('the pin check fails on a wrong fixture address', () => {
   assert.equal(pins(agr).code, 1);
 });
 
-test('the pin check fails on a different SDK hash, a missing chain, or an unreadable document', () => {
+test('an SDK-only change is a warning; a missing chain or an unreadable document fails', () => {
+  // Attesta never runs Bull's SDK: a new SDK hash is reported for review but does not block
   const sdk = clone();
   sdk.sdk.sha256 = 'f'.repeat(64);
   const r = pins(sdk);
-  assert.equal(r.code, 1);
-  assert.match(r.out, /FAIL\s+Bull SDK hash/);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /WARN\s+Bull SDK hash\s+Bull serves f{64}/);
+  assert.match(r.out, /PASS\s+Bull contract pins/);
+  // a contract change on top still blocks
+  const both = clone();
+  both.sdk.sha256 = 'f'.repeat(64);
+  both.chains[0].contracts.stream = '0x1111111111111111111111111111111111111111';
+  assert.equal(pins(both).code, 1);
   const nochain = clone();
   nochain.chains = [];
   assert.match(pins(nochain).out, /FAIL\s+Bull contract pins\s+chain 4663 is not listed/);
