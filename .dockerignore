@@ -16,6 +16,8 @@ test
 scripts/testnet
 sdk
 daemons
+# the verifier seat service runs from this image (start command: node daemons/verifier.ts)
+!daemons/verifier.ts
 README.md
 Dockerfile
 .dockerignore
