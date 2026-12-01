@@ -26,7 +26,7 @@ test('on testnet it lifts the Cloudflare requirement and the unknown-country blo
     out.blockedStill = (await app.market.screenBuyer(privateKeyToAccount('${k('51')}').address, 'KP').catch(() => ({ geoBlocked: 'err' }))).geoBlocked;
     app.store.close();
     console.log(JSON.stringify(out));`;
-  const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd: root, encoding: 'utf8', env: { ...process.env, CHAIN_NETWORK: 'robinhood-testnet', USDG_ADDRESS: '0x' + '12'.repeat(20) }, timeout: 60_000 });
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd: root, encoding: 'utf8', env: { ...process.env, CHAIN_NETWORK: 'robinhood-testnet', USDG_ADDRESS: '0x' + '12'.repeat(20), TEST_DATABASE_URL: '' }, timeout: 60_000 }); // in-memory SQLite, even in the Postgres test run
   const line = r.stdout.trim().split('\n').at(-1) ?? '';
   assert.ok(line.startsWith('{'), r.stderr || r.stdout);
   const out = JSON.parse(line);
