@@ -93,6 +93,7 @@ const liveCfg = (over: Record<string, unknown> = {}) => ({
   executorPrivateKey: KEYS.exec,
   executorSigner: 'env',
   databaseUrl: 'postgres://unused@localhost/x',
+  indexerUrl: 'http://indexer.unused:42069',
   treasuryAddress: TREASURY,
   verifierKeys: [KEYS.v1, KEYS.v2, KEYS.v3],
   sanctionsYenteUrl: 'https://yente.example',

@@ -1,6 +1,7 @@
 // Wires config, store, Bull, executor, panel, screening and supply adapters into one Market.
 import { LOCKED, NETWORK, loadConfig, type Config } from './config.ts';
 import { openStore, type Store } from './lib/store.ts';
+import { FakeIndexer, HttpIndexer, type StreamIndex } from './settlement/indexer.ts';
 import { isAddress, sameAddr, systemClock, type Clock } from './lib/util.ts';
 import { Market, type Alert } from './engine/market.ts';
 import type { Confirmer } from './settlement/confirmer.ts';
@@ -31,6 +32,8 @@ export interface App {
   init(): Promise<void>;
   /** One worker pass: supply adapters, then the engine. */
   tick(): Promise<void>;
+  /** Fake mode: the stream index mirrors FakeBull; tests override single streams and the lag. */
+  fakeIndex?: FakeIndexer;
   /** The document store (Postgres or SQLite); closed by the runtime on shutdown. */
   store: Store;
   /** Watches broadcast pauses off the tick (chain executor only); started and stopped by the runtime. */
@@ -89,6 +92,8 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
   if ((httpBull || httpX402) && zeroAddr(cfg.treasuryAddress)) throw new Error(`TREASURY_ADDRESS must be a real, non-zero wallet when ${httpBull ? 'BULL_MODE' : 'X402_MODE'}=http`);
   if (cfg.akash.mode === 'http' && !isPrivateKey(cfg.akash.agentKey)) throw new Error('AKASH_MODE=http requires AKASH_AGENT_KEY (signs Akash lease attestations and meters)');
   if (cfg.bullPartnerRef && !isAddress(cfg.bullPartnerRef)) throw new Error('BULL_PARTNER_REF must be a 0x address');
+  // stream funding is confirmed from the chain index, never from Bull's HTTP view
+  if (httpBull && !cfg.indexerUrl) throw new Error('BULL_MODE=http requires INDEXER_URL (the Ponder indexer of the pinned Bull contracts)');
   // money state lives in Postgres: SQLite is for local runs and tests only
   if ((httpBull || httpX402) && !cfg.databaseUrl) throw new Error(`${httpBull ? 'BULL_MODE' : 'X402_MODE'}=http requires DATABASE_URL (Postgres); SQLite is for local runs and tests only`);
   // compliance gates for live money: real screening, an unspoofable country, an operator geo policy
@@ -134,7 +139,8 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
     bull = fakeBull;
     executor = new FakeExecutor(fakeBull, cfg.executorAddress);
   }
-  const market = new Market({ cfg, store, clock, bull, executor, panel, sanctions, ...(opts.log ? { log: opts.log } : {}), ...(opts.onAlert ? { onAlert: opts.onAlert } : {}) });
+  const index: StreamIndex = httpBull ? new HttpIndexer(cfg.indexerUrl, cfg.rpcUrl) : new FakeIndexer(fakeBull ?? null);
+  const market = new Market({ cfg, store, clock, bull, executor, panel, sanctions, index, ...(opts.log ? { log: opts.log } : {}), ...(opts.onAlert ? { onAlert: opts.onAlert } : {}) });
 
   let akash: AkashAdapter | undefined;
   let fakeAkash: FakeAkash | undefined;
@@ -176,6 +182,7 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
     ...(x402 ? { x402 } : {}),
     ...(x402Chain ? { x402Chain } : {}),
     ...(fakeBull ? { fakeBull } : {}),
+    ...(index instanceof FakeIndexer ? { fakeIndex: index } : {}),
     ...(akash ? { akash } : {}),
     ...(fakeAkash ? { fakeAkash } : {}),
     ...(executor instanceof ChainExecutor ? { confirmer: executor.confirmer } : {}),

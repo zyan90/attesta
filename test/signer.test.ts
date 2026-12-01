@@ -83,6 +83,7 @@ const live = (over: Record<string, unknown> = {}) =>
       bullMode: 'http',
       executorSigner: 'env',
       databaseUrl: 'postgres://unused@localhost/x',
+      indexerUrl: 'http://indexer.unused:42069',
       executorPrivateKey: NEW_KEY,
       treasuryAddress: T,
       verifierKeys: [k('21'), k('22'), k('23')],

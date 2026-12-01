@@ -51,3 +51,20 @@ jobs:
       - name: Test SDK against the real server
         working-directory: sdk/python
         run: pytest -q
+  indexer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            indexer/package-lock.json
+      # the indexer imports LOCKED from ../src/config.ts, which resolves its own deps from the root
+      - run: npm ci
+      - run: npm ci --prefix indexer
+      - run: npm --prefix indexer run typecheck
+      # remaining high advisory: @graphql-tools/utils via Ponder's graphql-yoga; GraphQL is not mounted
+      - run: npm audit --prefix indexer --omit=dev --audit-level=critical

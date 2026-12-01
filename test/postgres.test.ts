@@ -24,7 +24,7 @@ test('http boot refuses to start without DATABASE_URL', () => {
   assert.throws(
     () =>
       createApp({
-        cfg: { bullMode: 'http', executorSigner: 'env', executorPrivateKey: k('11'), treasuryAddress: signerFromKey(k('41')).address, verifierKeys: [k('21'), k('22'), k('23')], sanctionsYenteUrl: 'https://yente.example', trustedEdge: 'cloudflare', blockedCountries: ['KP'], databaseUrl: '', akash: { mode: 'off' }, x402: { mode: 'off' } } as any,
+        cfg: { bullMode: 'http', executorSigner: 'env', executorPrivateKey: k('11'), treasuryAddress: signerFromKey(k('41')).address, verifierKeys: [k('21'), k('22'), k('23')], sanctionsYenteUrl: 'https://yente.example', trustedEdge: 'cloudflare', blockedCountries: ['KP'], databaseUrl: '', indexerUrl: 'http://indexer.unused:42069', akash: { mode: 'off' }, x402: { mode: 'off' } } as any,
       }),
     /BULL_MODE=http requires DATABASE_URL \(Postgres\)/,
   );

@@ -5,7 +5,8 @@ import { createHash } from 'node:crypto';
 import { createPublicClient, formatEther, http, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { LOCKED, NETWORK, loadConfig } from '../src/config.ts';
-import { HttpBull } from '../src/settlement/bull.ts';
+import { HttpBull, trustPinDrift } from '../src/settlement/bull.ts';
+import { HttpIndexer } from '../src/settlement/indexer.ts';
 import { HttpAkash } from '../src/adapters/akash/client.ts';
 import { isAddress, sameAddr } from '../src/lib/util.ts';
 import { X402 } from '../src/x402/protocol.ts';
@@ -138,16 +139,39 @@ for (const [role, addr] of entries.filter(([r]) => r === 'executor' || r === 'pr
 }
 
 // ---------------------------------------------------------------- Bull
+// Bull pins: checked in every mode (a drift means the pinned contracts are no longer Bull's current ones)
+try {
+  const res = await fetch(`${cfg.bullApiBase}/api/v1/trust`, { signal: AbortSignal.timeout(20_000) });
+  const t: any = await res.json();
+  const p = trustPinDrift(t);
+  if (!p.chainListed) add('FAIL', 'Bull contract pins', `chain ${LOCKED.chainId} is not listed in ${cfg.bullApiBase}/api/v1/trust`);
+  else if (p.drift.length) {
+    for (const d of p.drift) add('FAIL', 'Bull contract pins', `${d.contract}: pinned ${d.pinned}, Bull now lists ${d.current ?? 'nothing'}${d.pinnedIsPrevious ? ' (pinned address is listed as a PREVIOUS deployment: Bull redeployed)' : ''} — a product decision, pins are never changed silently`);
+  } else add('PASS', 'Bull contract pins', 'escrow, agreement, stream match /api/v1/trust');
+  add(p.sdkMatches ? 'PASS' : live.bull ? 'FAIL' : 'WARN', 'Bull SDK hash', `${t.sdk?.sha256 ?? 'missing'} (pinned ${LOCKED.bull.sdkSha256.slice(0, 12)}…)`);
+} catch (e) {
+  add(live.bull ? 'FAIL' : 'WARN', 'Bull contract pins', `could not read ${cfg.bullApiBase}/api/v1/trust: ${(e as Error).message.split('\n')[0]}`);
+}
+
+// stream index (Ponder): must follow exactly the pinned chain and contracts, and keep up with the chain
+if (cfg.indexerUrl) {
+  try {
+    const ix = new HttpIndexer(cfg.indexerUrl, cfg.rpcUrl);
+    const pins = await ix.pins();
+    const same = pins.chainId === LOCKED.chainId && sameAddr(pins.stream, LOCKED.bull.stream) && sameAddr(pins.agreement, LOCKED.bull.agreement);
+    add(same ? 'PASS' : 'FAIL', 'indexer pins', same ? `chain ${pins.chainId}, stream ${pins.stream}` : `indexer follows chain ${pins.chainId} stream ${pins.stream}, agreement ${pins.agreement}: not LOCKED`);
+    const lag = await ix.lagSeconds();
+    add(lag <= cfg.indexerMaxLagSeconds ? 'PASS' : 'FAIL', 'indexer lag', `${Number.isFinite(lag) ? Math.round(lag) + ' s' : 'no status for chain ' + LOCKED.chainId} behind the chain (max ${cfg.indexerMaxLagSeconds} s; above it funding returns 503)`);
+  } catch (e) {
+    add('FAIL', 'indexer', `unreachable at INDEXER_URL: ${(e as Error).message.split('\n')[0]}`);
+  }
+} else add(live.bull ? 'FAIL' : 'SKIP', 'indexer', 'INDEXER_URL not set (required for BULL_MODE=http: funding is confirmed from the index)');
+
 if (live.bull) {
   if (!NETWORK.bull) add('FAIL', 'Bull on this network', `Bull has no ${NETWORK.name} deployment`);
   try {
     const res = await fetch(`${cfg.bullApiBase}/api/v1/trust`, { signal: AbortSignal.timeout(20_000) });
     const t: any = await res.json();
-    const rh = t.chains?.find((c: any) => c.chainId === LOCKED.chainId);
-    const pins = ['escrow', 'agreement', 'stream'] as const;
-    const drift = pins.filter((k) => !sameAddr(rh?.contracts?.[k], LOCKED.bull[k]));
-    add(drift.length ? 'FAIL' : 'PASS', 'Bull contract pins', drift.length ? `drifted: ${drift.join(', ')} — review before going live` : 'escrow, agreement, stream match /api/v1/trust');
-    add(t.sdk?.sha256 === LOCKED.bull.sdkSha256 ? 'PASS' : 'WARN', 'Bull SDK hash', `${t.sdk?.sha256 ?? 'missing'} (pinned ${LOCKED.bull.sdkSha256.slice(0, 12)}…)`);
     add(t.audit?.status === 'none' ? 'WARN' : 'PASS', 'Bull audit status', `${t.audit?.status ?? 'unknown'} — keep the $${LOCKED.maxJobUsdg} job cap until audited`);
     // a dry stream quote proves the API works for this deployment (nothing is sent)
     if (roles.executor && roles.treasury) {

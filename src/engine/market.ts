@@ -20,6 +20,7 @@ import type {
 } from '../domain/types.ts';
 import { verifyFundedStream, type BullClient, type BullStream } from '../settlement/bull.ts';
 import type { Executor } from '../settlement/executor.ts';
+import { asBullStream, type StreamIndex } from '../settlement/indexer.ts';
 import type { TxOutcome } from '../settlement/confirmer.ts';
 import { checkAttestation, type AttestationReport } from '../trust/attestation.ts';
 import { checkMeter, meterHash } from '../trust/metering.ts';
@@ -40,6 +41,8 @@ export interface Deps {
   executor: Executor;
   panel: Panel;
   sanctions: SanctionsSource;
+  /** Source of truth for stream funding (the Ponder index of the pinned Bull contracts). */
+  index: StreamIndex;
   log?: (msg: string, extra?: unknown) => void;
   /** Operator paging hook (Sev-0: a stream that should be paused may still be vesting). */
   onAlert?: (a: Alert) => void;
@@ -852,13 +855,17 @@ export class Market {
       if (s.deadline < this.now) throw conflict('funding_deadline_passed', 'funding window closed');
       // a stream id can back exactly one Attesta stream, across all jobs
       if (this.d.store.get(C.usedStreams, body.stream_id)) throw conflict('stream_reused', 'stream id already used');
-      let onchain: BullStream;
+      // the chain, as indexed from the pinned Streams contract, decides; Bull's HTTP view is not consulted
+      let lag: number;
       try {
-        onchain = await this.d.bull.getStream(body.stream_id);
-      } catch (e) {
-        if (e instanceof AppError && /-> 404|not found/i.test(e.message)) throw bad('stream_not_found', `Bull has no stream ${body.stream_id} on ${LOCKED.chain} yet`);
-        throw e;
+        lag = await this.d.index.lagSeconds();
+      } catch {
+        lag = Number.POSITIVE_INFINITY;
       }
+      if (lag > this.d.cfg.indexerMaxLagSeconds) throw new AppError(503, 'indexer_lagging', `the stream index is ${Number.isFinite(lag) ? `${Math.round(lag)} s` : 'too far'} behind the chain (max ${this.d.cfg.indexerMaxLagSeconds} s); retry shortly`);
+      const indexed = await this.d.index.stream(body.stream_id);
+      if (!indexed) throw bad('stream_not_found', `no stream ${body.stream_id} on the pinned Bull Streams contract (${LOCKED.bull.stream}) yet; retry once the transaction is mined`);
+      const onchain: BullStream = asBullStream(indexed);
       const problem = verifyFundedStream(onchain, { payer: job.buyer, payee: s.payee, arbiter: this.d.executor.address, amountUsdg: s.amountUsdg, durationSeconds: s.durationSeconds });
       if (problem) throw bad('stream_mismatch', `stream ${body.stream_id} does not match: ${problem}`);
       // it must be the stream Attesta prepared, not an older one that happens to match

@@ -88,6 +88,10 @@ export interface Config {
   dbPath: string;
   /** Postgres connection string (Railway: ${{Postgres.DATABASE_URL}}); required in http modes. */
   databaseUrl: string;
+  /** Ponder indexer base URL (private network); required for BULL_MODE=http. */
+  indexerUrl: string;
+  /** Refuse funding confirmations (503 indexer_lagging) when the index is further behind the chain than this. */
+  indexerMaxLagSeconds: number;
   publicBaseUrl: string;
   bullMode: 'http' | 'fake';
   bullApiBase: string;
@@ -175,6 +179,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     port: num(env.PORT, 8787),
     dbPath: str(env.DB_PATH, './attesta.db'),
     databaseUrl: str(env.DATABASE_URL, ''),
+    indexerUrl: str(env.INDEXER_URL, ''),
+    indexerMaxLagSeconds: num(env.INDEXER_MAX_LAG_SECONDS, 30),
     publicBaseUrl: str(env.PUBLIC_BASE_URL, 'http://localhost:8787'),
     bullMode: mode('BULL_MODE', env.BULL_MODE, ['fake', 'http'], 'fake'),
     bullApiBase: str(env.BULL_API_BASE, 'https://www.bull.family'),
@@ -237,6 +243,8 @@ function validate(cfg: Config): Config {
   if (cfg.blockedCountries.some((c) => !/^[A-Z]{2}$/.test(c))) fail('BLOCKED_COUNTRIES must be comma-separated ISO 3166-1 alpha-2 codes (e.g. KP,IR,CU,SY)');
   if (cfg.edgeClientIpHeader && !/^[a-z0-9-]+$/.test(cfg.edgeClientIpHeader)) fail('EDGE_CLIENT_IP_HEADER must be a header name such as x-real-ip');
   if (cfg.databaseUrl && !/^postgres(ql)?:\/\/\S+$/.test(cfg.databaseUrl)) fail('DATABASE_URL must be a postgres:// or postgresql:// URL');
+  if (cfg.indexerUrl && !/^https?:\/\/\S+$/.test(cfg.indexerUrl)) fail('INDEXER_URL must be an http(s) URL');
+  if (!Number.isFinite(cfg.indexerMaxLagSeconds) || cfg.indexerMaxLagSeconds < 1 || cfg.indexerMaxLagSeconds > 3600) fail('INDEXER_MAX_LAG_SECONDS must be 1-3600');
   // key formats only; which keys a mode requires is enforced at boot (app.ts). Never echo key values.
   const key = /^0x[0-9a-fA-F]{64}$/;
   if (cfg.verifierKeys.some((k) => !key.test(k))) fail('VERIFIER_KEYS must be comma-separated 0x private keys (64 hex characters each)');

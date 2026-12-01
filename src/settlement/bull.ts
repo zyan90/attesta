@@ -124,6 +124,21 @@ export function verifyCreateStream(res: CreateStreamRes, req: CreateStreamReq): 
 }
 
 /** Check that an onchain stream (as Bull reports it) is the one Attesta asked the buyer to fund. */
+/**
+ * Compare LOCKED.bull with Bull's published trust document (GET /api/v1/trust). Returns every
+ * contract whose current address differs from the pin, and whether Bull now lists the pinned
+ * address as a *previous* deployment (i.e. Bull redeployed). Pins never change silently: a drift is
+ * a product decision, and preflight fails until it is made.
+ */
+export function trustPinDrift(trust: any): { drift: { contract: 'escrow' | 'agreement' | 'stream'; pinned: string; current: string | null; pinnedIsPrevious: boolean }[]; sdkMatches: boolean; chainListed: boolean } {
+  const rh = Array.isArray(trust?.chains) ? trust.chains.find((c: any) => c?.chainId === LOCKED.chainId) : undefined;
+  const prevKey = { escrow: 'previousEscrows', agreement: 'previousAgreements', stream: 'previousStreams' } as const;
+  const drift = (['escrow', 'agreement', 'stream'] as const)
+    .filter((k) => !sameAddr(rh?.contracts?.[k], LOCKED.bull[k]))
+    .map((k) => ({ contract: k, pinned: LOCKED.bull[k], current: (rh?.contracts?.[k] as string | undefined) ?? null, pinnedIsPrevious: Array.isArray(rh?.[prevKey[k]]) && rh[prevKey[k]].some((a: string) => sameAddr(a, LOCKED.bull[k])) }));
+  return { drift, sdkMatches: trust?.sdk?.sha256 === LOCKED.bull.sdkSha256, chainListed: !!rh };
+}
+
 export function verifyFundedStream(s: BullStream, expect: { payer: string; payee: string; arbiter: string; amountUsdg: string; durationSeconds: number }): string | null {
   if (s.status === 'cancelled') return 'stream is cancelled';
   if (!sameAddr(s.payer, expect.payer)) return 'payer mismatch';

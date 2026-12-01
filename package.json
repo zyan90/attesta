@@ -15,6 +15,8 @@
     "x402:check": "node scripts/x402-check.ts",
     "preflight": "node scripts/preflight.ts",
     "migrate:sqlite": "node scripts/migrate-sqlite.ts",
+    "indexer:dev": "npm --prefix indexer run dev",
+    "indexer:start": "npm --prefix indexer run start",
     "testnet:deploy-usdg": "node scripts/testnet/deploy-test-usdg.ts",
     "testnet:fund-wallet": "node scripts/testnet/fund-wallet.ts",
     "provider-agent": "node daemons/provider-agent.ts",
