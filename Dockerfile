@@ -19,6 +19,8 @@ COPY src ./src
 COPY scripts/preflight.ts ./scripts/preflight.ts
 # one-shot copy of the deprecated SQLite volume into Postgres (run inside the service: railway ssh)
 COPY scripts/migrate-sqlite.ts ./scripts/migrate-sqlite.ts
+# the verifier seat service (same image, start command: node daemons/verifier.ts)
+COPY daemons/verifier.ts ./daemons/verifier.ts
 
 # DEPRECATED SQLite directory (old Railway volume mount); unused once DATABASE_URL is set.
 RUN mkdir -p /app/data && chown -R node:node /app/data

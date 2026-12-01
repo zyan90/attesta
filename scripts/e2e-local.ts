@@ -42,6 +42,7 @@ async function until<T>(what: string, fn: () => Promise<T | undefined | false>, 
 }
 
 let failed = false;
+const pauses: string[] = [];
 try {
   start('api', 'src/main.ts', { PORT: String(PORT), DB_PATH: join(dir, 'e2e.db'), BULL_MODE: 'fake', INTERVAL_SECONDS: String(INTERVAL), MIN_JOB_USDG: '0.01', FUNDING_GRACE_SECONDS: '60' });
   await until('api health', async () => (await fetch(`${URL_}/v1/health`)).ok, 20);
@@ -80,7 +81,13 @@ try {
 
   const seen = new Set<string>();
   const deadline = Date.now() + 6 * 60_000;
+  // this loop wakes every ~2 s; a much longer gap means the whole host was paused (sleep / Modern
+  // Standby froze every process), and a real-time test cannot pass across that
+  let lastLoopAt = Date.now();
   while (Date.now() < deadline) {
+    const gap = Date.now() - lastLoopAt;
+    if (gap > 20_000) pauses.push(`${Math.round(gap / 1000)} s ending ${new Date().toISOString().slice(11, 19)} UTC`);
+    lastLoopAt = Date.now();
     job = await buyer.jobs.get(job.id);
     const key = `${job.state}/${job.verified_intervals}`;
     if (!seen.has(key)) {
@@ -100,8 +107,8 @@ try {
     if (['settled', 'refunded', 'credit_issued', 'expired'].includes(job.state)) break;
     await sleep(2000);
   }
-  // on failure, say why: the close reason and the job's state history (UTC)
-  const why = () => `close_reason=${JSON.stringify(job.close_reason ?? null)} history=${JSON.stringify((job.history ?? []).map((h: any) => `${h.at_utc ?? h.at} ${h.from}->${h.to} by ${h.actor}: ${h.reason}`))}`;
+  // on failure, say why: the close reason and the job's state history (UTC), and any host pause
+  const why = () => `${pauses.length ? `HOST WAS PAUSED (sleep/standby) for ${pauses.join(', ')}: real-time test invalid; ` : ''}close_reason=${JSON.stringify(job.close_reason ?? null)} history=${JSON.stringify((job.history ?? []).map((h: any) => `${h.at_utc ?? h.at} ${h.from}->${h.to} by ${h.actor}: ${h.reason}`))}`;
   if (job.state !== 'settled') throw new Error(`job ended in ${job.state}; ${why()}`);
   if (job.verified_intervals !== q.planned_intervals) throw new Error(`only ${job.verified_intervals}/${q.planned_intervals} intervals verified; ${why()}`);
   const r: any = await buyer.receipts.get(job.id);
@@ -114,6 +121,8 @@ try {
 } finally {
   for (const p of procs) p.kill();
   await sleep(500);
-  rmSync(dir, { recursive: true, force: true });
+  // on failure keep the database for inspection (E2E_KEEP=1 keeps it always)
+  if (failed || process.env.E2E_KEEP) console.error(`E2E database kept at ${join(dir, 'e2e.db')}`);
+  else rmSync(dir, { recursive: true, force: true });
   process.exit(failed ? 1 : 0);
 }

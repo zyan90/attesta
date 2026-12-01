@@ -7,11 +7,12 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createApp, type App } from './app.ts';
 import { buildApi } from './api/server.ts';
+import { startWorker } from './worker.ts';
 import { LOCKED, loadConfig } from './config.ts';
 
 /** Bind on all interfaces: Railway (and any container) routes traffic to 0.0.0.0:$PORT. */
 export const LISTEN_HOST = '0.0.0.0';
-export const TICK_MS = 5_000;
+export { TICK_MS } from './worker.ts';
 /** On shutdown, wait at most this long for a worker pass that is already running. */
 export const SHUTDOWN_TICK_CAP_MS = 10_000;
 
@@ -60,40 +61,22 @@ export async function startRuntime(app: App, opts: { port: number; host?: string
   });
   const addr = server.address() as AddressInfo;
 
-  // worker loop: interval verification, heartbeats, deadlines, settlement, supply adapters
-  let current: Promise<void> | null = null;
-  let stopping = false;
-  // pause receipts are watched on their own 1 s loop, never inside a worker pass
-  app.confirmer?.start();
-  const timer = setInterval(() => {
-    if (current || stopping) return; // never overlap passes, never start one while stopping
-    current = app
-      .tick()
-      .catch((e) => log(`tick failed: ${(e as Error).message}`))
-      .finally(() => {
-        current = null;
-      });
-  }, opts.tickMs ?? TICK_MS);
+  // worker loop (src/worker.ts): only on an initialised app, so never with a verifier seat down
+  const worker = startWorker(app, { ...(opts.tickMs ? { tickMs: opts.tickMs } : {}), log });
 
   let done: Promise<void> | null = null;
   const shutdown = (reason = 'shutdown') =>
     (done ??= (async () => {
-      stopping = true;
-      clearInterval(timer);
-      app.confirmer?.stop();
       log(`${reason}: refusing new connections, finishing in-flight work`);
       const closed = new Promise<void>((r) => server.close(() => r())); // stops accepting immediately
       server.closeIdleConnections();
-      if (current) {
-        const finished = await Promise.race([current.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), cap).unref())]);
-        if (!finished) log(`worker pass still running after ${cap} ms; closing anyway`);
-      }
+      if (!(await worker.stop(cap))) log(`worker pass still running after ${cap} ms; closing anyway`);
       server.closeAllConnections();
       await closed;
       log(`${reason}: closed`);
     })());
 
-  return { server, port: addr.port, host: addr.address, shutdown, tickInFlight: () => current !== null };
+  return { server, port: addr.port, host: addr.address, shutdown, tickInFlight: () => worker.inFlight() };
 }
 
 export async function main(log: Log = defaultLog) {

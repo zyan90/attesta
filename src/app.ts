@@ -8,7 +8,7 @@ import type { Confirmer } from './settlement/confirmer.ts';
 import { HttpBull, type BullClient } from './settlement/bull.ts';
 import { FakeBull } from './settlement/fakeBull.ts';
 import { ChainExecutor, FakeExecutor, type Executor } from './settlement/executor.ts';
-import { Panel } from './trust/panel.ts';
+import { Panel, RemotePanel, type VerifierPanel } from './trust/panel.ts';
 import { isPrivateKey } from './trust/signing.ts';
 import { isVaultSpec, parseSignerSpec, signerFromSpec, type RemoteSigner } from './settlement/signerPort.ts';
 import { DenylistSource, LayeredSource, screenWallet } from './trust/screening.ts';
@@ -34,6 +34,8 @@ export interface App {
   tick(): Promise<void>;
   /** Fake mode: the stream index mirrors FakeBull; tests override single streams and the lag. */
   fakeIndex?: FakeIndexer;
+  /** The 2-of-3 verifier panel (remote services in live mode). */
+  panel: VerifierPanel;
   /** The document store (Postgres or SQLite); closed by the runtime on shutdown. */
   store: Store;
   /** Watches broadcast pauses off the tick (chain executor only); started and stopped by the runtime. */
@@ -82,9 +84,13 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
   const httpBull = cfg.bullMode === 'http';
   const httpX402 = cfg.x402.mode === 'http';
   const zeroAddr = (a: string) => !isAddress(a) || /^0x0+$/i.test(a) || /^0x0{30,}/i.test(a);
-  if (httpBull && cfg.verifierKeys.length !== LOCKED.panel.size) {
-    throw new Error(`BULL_MODE=http requires VERIFIER_KEYS: exactly ${LOCKED.panel.size} 0x private keys, one per panel seat (the first is the disclosed Attesta seat); got ${cfg.verifierKeys.length}`);
+  // the 2-of-3 panel: separate verifier services with their own persistent keys in live mode
+  if (httpBull) {
+    if (cfg.verifierUrls.length !== LOCKED.panel.size) throw new Error(`BULL_MODE=http requires VERIFIER_URLS: the ${LOCKED.panel.size} verifier services, seat 0 (the disclosed Attesta seat) first; got ${cfg.verifierUrls.length}`);
+    if (!isAddress(cfg.attestaSeatAddress)) throw new Error('BULL_MODE=http requires ATTESTA_SEAT_ADDRESS (the address of verifier seat 0, the disclosed Attesta seat)');
+    if (cfg.verifierKeys.length) throw new Error('VERIFIER_KEYS is for local runs and tests only: with BULL_MODE=http the seat keys live in the verifier services (VERIFIER_URLS)');
   }
+  if (cfg.verifierUrls.length && cfg.verifierUrls.length !== LOCKED.panel.size) throw new Error(`VERIFIER_URLS must list exactly ${LOCKED.panel.size} verifier services`);
   // production transaction signers (signerPort.ts): declared explicitly; env is the interim in-process key
   const execSigner = httpBull ? liveSigner('BULL_MODE', 'EXECUTOR_SIGNER', cfg.executorSigner, cfg.executorPrivateKey, 'EXECUTOR_PRIVATE_KEY', 'the stream arbiter') : null;
   const prevSigner = httpBull && cfg.executorSignerPrev ? liveSigner('BULL_MODE', 'EXECUTOR_SIGNER_PREV', cfg.executorSignerPrev, cfg.executorPrevPrivateKey, 'EXECUTOR_PREV_PRIVATE_KEY', 'the previous arbiter, kept for in-flight streams') : null;
@@ -110,14 +116,17 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
   );
 
   const executorAddress = execSigner ? execSigner.address : cfg.executorAddress;
-  // generated seat keys only in fake mode: live receipts need panel identities that survive restarts
-  const panel = new Panel(cfg.verifierKeys, { allowEphemeral: !httpBull });
+  // remote seats whenever configured (always in live mode); in-process seats only for local runs and tests
+  const panel: VerifierPanel = cfg.verifierUrls.length
+    ? new RemotePanel({ urls: cfg.verifierUrls, attestaSeat: cfg.attestaSeatAddress, token: cfg.verifierToken })
+    : new Panel(cfg.verifierKeys, { allowEphemeral: true, now: () => clock.now() });
+  const attestaSeat = panel instanceof RemotePanel ? cfg.attestaSeatAddress : panel.seats[0]!.address;
   // every money role is a different wallet: executor (arbiter), treasury (payee), facilitator (gas), Attesta seat (voter)
   const roles: [string, string][] = [
     ['executor', executorAddress],
     ...(prevSigner ? ([['previous executor', prevSigner.address]] as [string, string][]) : []),
     ['treasury', cfg.treasuryAddress],
-    ['Attesta panel seat', panel.seats[0]!.signer.address],
+    ['Attesta panel seat', attestaSeat],
   ];
   if (facSigner) roles.push(['x402 facilitator', facSigner.address]);
   for (let i = 0; i < roles.length; i++) {
@@ -176,6 +185,7 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
 
   return {
     cfg,
+    panel,
     store,
     market,
     bull,
@@ -187,6 +197,8 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
     ...(fakeAkash ? { fakeAkash } : {}),
     ...(executor instanceof ChainExecutor ? { confirmer: executor.confirmer } : {}),
     async init() {
+      // all three seats must be up, distinct and in order before anything is served or ticked
+      if (panel instanceof RemotePanel) await panel.connect();
       if (cfg.bullMode === 'http' || cfg.x402.mode === 'http') {
         await checkClock(cfg.rpcUrl, clock);
         // re-send executor transactions a crash left unmined; fill reserved-but-unsigned nonces

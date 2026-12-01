@@ -1,0 +1,74 @@
+# Running Attesta on Railway
+
+All times in this document and in the services are UTC.
+
+## Services
+
+| Service | Start command | Public domain | Notes |
+|---|---|---|---|
+| `attesta` (API + worker) | `node src/main.ts` | yes, behind Cloudflare | refuses to start in live mode unless all three verifier seats are healthy |
+| `verifier-0` (Attesta seat) | `node daemons/verifier.ts` | **no** | `VERIFIER_SEAT=0`, the disclosed Attesta seat |
+| `verifier-1` | `node daemons/verifier.ts` | **no** | `VERIFIER_SEAT=1`, independent seat |
+| `verifier-2` | `node daemons/verifier.ts` | **no** | `VERIFIER_SEAT=2`, independent seat |
+| `attesta-indexer` | not containerised yet | **no** | Ponder (`indexer/`); needs the repo root (it imports `LOCKED`) and a dedicated RPC (`PONDER_RPC_URL_4663`). Deployment is a pending step. |
+| Postgres | Railway plugin | no | `DATABASE_URL` for the API and the indexer |
+
+The API and the three verifier seats build from the same repository and Dockerfile; only the start command and variables differ.
+Give the verifier and indexer services **no public domain**: they are reached over Railway's private network
+(`http://<service>.railway.internal:<port>`).
+
+## Verifier seats
+
+Each seat is its own service with its own **persistent** key, so its address (its identity on every
+receipt) survives restarts and redeploys.
+
+Per seat, set:
+
+- `VERIFIER_SEAT` = `0`, `1` or `2`
+- `VERIFIER_PRIVATE_KEY` = a key used by this seat only (never shared between seats, never the executor,
+  treasury or facilitator key)
+- `VERIFIER_TOKEN` = the same random value on all three seats and on the API
+- `PORT` = e.g. `8081`
+- optional, to re-read Akash leases itself: `AKASH_API_KEY` (plus `AKASH_API_BASE`, `AKASH_AUDITORS`,
+  `AKASH_PROVIDER_ALLOWLIST`, `AKASH_MIN_UPTIME_7D`). Without it, the seat votes Akash lease evidence down.
+
+On the API, set:
+
+- `VERIFIER_URLS` = `http://verifier-0.railway.internal:8081,http://verifier-1.railway.internal:8081,http://verifier-2.railway.internal:8081`
+  (seat 0 first)
+- `ATTESTA_SEAT_ADDRESS` = the address seat 0 prints at start-up
+- `VERIFIER_TOKEN` = the same value as on the seats
+- do **not** set `VERIFIER_KEYS` (local runs and tests only; refused in live mode)
+
+What the API checks at boot (and `npm run preflight` checks the same way):
+
+1. all three seats answer `GET /health`;
+2. seat *i* is the service at URL *i*;
+3. the three addresses differ;
+4. seat 0's address equals `ATTESTA_SEAT_ADDRESS`;
+5. the Attesta seat is a different wallet from the executor, treasury and facilitator.
+
+If any seat is down, the API and worker do not start. While running, a seat that is down or answers with a
+vote that fails its signature check simply has no vote; two good seats still decide (2-of-3). Every vote,
+minority votes included, is stored on the job and shown on the public receipt.
+
+How a seat votes: the API sends the raw evidence (the provider's signed attestation report, the signed
+meter, or the liveness timestamps). The seat re-runs the checks itself with its own clock and signs its
+own verdict. It never just countersigns the API's conclusion. For liveness, the timestamps come from the
+API's records (a seat cannot observe heartbeats itself).
+
+## Storage
+
+`DATABASE_URL` = `${{Postgres.DATABASE_URL}}`. The `/app/data` volume (SQLite) is deprecated. Copy it once:
+
+```
+railway ssh -- node scripts/migrate-sqlite.ts --from /app/data/attesta.db
+```
+
+then detach the volume.
+
+## Before going live
+
+Run `npm run preflight` with the production variables (for example `railway run npm run preflight`, or
+`railway ssh -- npm run preflight`). It exits non-zero on any blocker: pins drifted from Bull's
+`/api/v1/trust`, a verifier seat down, the indexer lagging, missing screening, geo or storage settings.

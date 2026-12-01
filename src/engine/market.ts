@@ -23,8 +23,9 @@ import type { Executor } from '../settlement/executor.ts';
 import { asBullStream, type StreamIndex } from '../settlement/indexer.ts';
 import type { TxOutcome } from '../settlement/confirmer.ts';
 import { checkAttestation, type AttestationReport } from '../trust/attestation.ts';
-import { checkMeter, meterHash } from '../trust/metering.ts';
-import { PANEL_DISCLOSURE, type Panel } from '../trust/panel.ts';
+import { meterHash } from '../trust/metering.ts';
+import { PANEL_DISCLOSURE, type VerifierPanel } from '../trust/panel.ts';
+import type { LiveEvidence } from '../trust/verdict.ts';
 import { geoBlocked as geoDecision, screenWallet, type SanctionsSource } from '../trust/screening.ts';
 import { verifyText } from '../trust/signing.ts';
 
@@ -41,7 +42,7 @@ export interface Deps {
   clock: Clock;
   bull: BullClient;
   executor: Executor;
-  panel: Panel;
+  panel: VerifierPanel;
   sanctions: SanctionsSource;
   /** Source of truth for stream funding (the Ponder index of the pinned Bull contracts). */
   index: StreamIndex;
@@ -363,15 +364,19 @@ export class Market {
     return { ok: true, listed: p.listed, assignments: this.assignments(p) };
   }
 
+  /** Liveness facts for the panel: last heartbeat (direct) or lease reading (aggregated), and node state. */
+  private liveEvidence(job: Job, reason: string): LiveEvidence {
+    const fresh = this.d.store.get<Provider>(C.providers, job.providerId);
+    const lastSeen = fresh?.source === 'direct' ? fresh.lastHeartbeatAt : job.lastLiveAt;
+    const node = fresh?.nodes.find((n) => n.nodeId === job.nodeId);
+    return { kind: 'live', lastSeenMs: lastSeen ?? null, timeoutSeconds: this.d.cfg.heartbeatTimeoutSeconds, nodeAvailable: fresh?.source === 'direct' ? !!node?.available : true, reason };
+  }
+
   private async liveFailureLocked(jobId: string, reason: string) {
     const job = this.getJobDoc(jobId);
     if (job.state !== 'streaming') return;
     const iv = job.intervals.at(-1)!;
-    const nodeDown = () => {
-      const fresh = this.d.store.get<Provider>(C.providers, job.providerId);
-      return !fresh?.nodes.find((n) => n.nodeId === job.nodeId)?.available;
-    };
-    const d = await this.d.panel.decide(`live:${job.id}:${iv.index}:${this.nowS}`, 'resume_stream', 'pause_stream', async () => (nodeDown() ? { ok: false, reason } : { ok: true }), this.now);
+    const d = await this.d.panel.decide({ subject: `live:${job.id}:${iv.index}:${this.nowS}`, okKind: 'resume_stream', failKind: 'pause_stream', evidence: this.liveEvidence(job, reason) });
     job.liveVotes.push(...d.votes);
     if (!d.passed) {
       await this.pauseAll(job, reason);
@@ -989,11 +994,13 @@ export class Market {
     if (job.state !== 'provisioning') throw conflict('bad_state', `job is ${job.state}`);
     const node = p.nodes.find((n) => n.nodeId === job.nodeId)!;
     transition(job, 'attesting', p.wallet, 'attestation submitted', this.now);
-    const decision = await this.d.panel.decide(`attest:${job.id}:${job.attestationNonce}`, 'attest_ok', 'attest_fail', async () => {
-      const rec = await checkAttestation(p, node, job.trustClass, report, signature, job.attestationNonce, this.nowS, 600);
-      job.attestation = rec;
-      return { ok: rec.verified, ...(rec.reason ? { reason: rec.reason } : {}) };
-    }, this.now);
+    job.attestation = await checkAttestation(p, node, job.trustClass, report, signature, job.attestationNonce, this.nowS, 600);
+    const decision = await this.d.panel.decide({
+      subject: `attest:${job.id}:${job.attestationNonce}`,
+      okKind: 'attest_ok',
+      failKind: 'attest_fail',
+      evidence: { kind: 'attest', provider: { agentKey: p.agentKey, nodes: p.nodes }, node, trustClass: job.trustClass, report, signature, expectedNonce: job.attestationNonce, maxAgeS: 600 },
+    });
     job.attestVotes.push(...decision.votes);
     if (!decision.passed) {
       transition(job, 'degraded', 'panel', `attestation failed: ${decision.reason}`, this.now);
@@ -1139,7 +1146,7 @@ export class Market {
           return !t || this.now - t > this.d.cfg.heartbeatTimeoutSeconds * 1000;
         };
         if (isStale() && iv.end !== undefined && this.nowS < iv.end) {
-          const d = await this.d.panel.decide(`live:${job.id}:${iv.index}:${this.nowS}`, 'resume_stream', 'pause_stream', async () => (isStale() ? { ok: false, reason: 'missed heartbeat / backend not live' } : { ok: true }), now);
+          const d = await this.d.panel.decide({ subject: `live:${job.id}:${iv.index}:${this.nowS}`, okKind: 'resume_stream', failKind: 'pause_stream', evidence: this.liveEvidence(job, 'missed heartbeat / backend not live') });
           job.liveVotes.push(...d.votes);
           if (!d.passed) {
             await this.pauseAll(job, 'missed heartbeat');
@@ -1172,11 +1179,20 @@ export class Market {
 
   private async verifyInterval(job: Job, iv: Interval) {
     const p = this.d.store.get<Provider>(C.providers, iv.providerId)!;
-    const nonces = { has: (n: string) => !!this.d.store.get(C.meterNonces, n) };
-    const d = await this.d.panel.decide(`interval:${job.id}:${iv.index}`, 'meter_ok', 'meter_fail', async () => {
-      if (!iv.meter) return { ok: false, reason: 'no meter received' };
-      return checkMeter(job, iv, p, iv.meter.meter, iv.meter.signature, nonces);
-    }, this.now);
+    const d = await this.d.panel.decide({
+      subject: `interval:${job.id}:${iv.index}`,
+      okKind: 'meter_ok',
+      failKind: 'meter_fail',
+      evidence: {
+        kind: 'meter',
+        job: { id: job.id, gpus: job.gpus, sku: job.sku, nodeId: job.nodeId, ...(job.attestation ? { attestation: job.attestation } : {}) },
+        interval: { index: iv.index, ...(iv.start !== undefined ? { start: iv.start } : {}), ...(iv.end !== undefined ? { end: iv.end } : {}) },
+        provider: { agentKey: p.agentKey, nodes: p.nodes },
+        meter: iv.meter?.meter ?? null,
+        signature: iv.meter?.signature ?? null,
+        nonceSeen: !!(iv.meter && this.d.store.get(C.meterNonces, iv.meter.meter.nonce)),
+      },
+    });
     iv.votes.push(...d.votes);
     if (iv.meter) this.d.store.put(C.meterNonces, { id: iv.meter.meter.nonce });
     const slice = job.streams.find((s) => s.key === `slice:${iv.index}`)!;
@@ -1450,7 +1466,7 @@ export class Market {
       // meter bodies stay exactly as signed (Unix seconds, UTC); start/end here are ISO UTC
       intervals: job.intervals.map((i) => ({ index: i.index, provider_id: i.providerId, state: i.state, start: utcS(i.start), end: utcS(i.end), net_usdg: i.netUsdg, meter: i.meter ? { hash: i.meter.hash, signer: i.meter.signer, signature: i.meter.signature, received_at: utcMs(i.meter.receivedAt), body: i.meter.meter } : null, votes: i.votes.map(voteView) })),
       live_votes: job.liveVotes.map(voteView),
-      panel: { size: LOCKED.panel.size, threshold: LOCKED.panel.threshold, seats: this.d.panel.seats.map((s) => ({ address: s.signer.address, seat: s.seat })), executor: this.d.executor.address, disclosure: PANEL_DISCLOSURE },
+      panel: { size: LOCKED.panel.size, threshold: LOCKED.panel.threshold, seats: this.d.panel.seats.map((s) => ({ address: s.address, seat: s.seat })), executor: this.d.executor.address, disclosure: PANEL_DISCLOSURE },
       policy_hash: job.policyHash,
       preview_ids: job.previewIds,
       failovers: job.failovers.map((f) => ({ ...f, at: utcMs(f.at) })),

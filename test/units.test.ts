@@ -97,7 +97,9 @@ const liveCfg = (over: Record<string, unknown> = {}) => ({
   databaseUrl: 'postgres://unused@localhost/x',
   indexerUrl: 'http://indexer.unused:42069',
   treasuryAddress: TREASURY,
-  verifierKeys: [KEYS.v1, KEYS.v2, KEYS.v3],
+  verifierKeys: [],
+  verifierUrls: ['http://seat0.internal:8081', 'http://seat1.internal:8081', 'http://seat2.internal:8081'],
+  attestaSeatAddress: addr(KEYS.v1),
   sanctionsYenteUrl: 'https://yente.example',
   trustedEdge: 'cloudflare',
   blockedCountries: ['KP'],
@@ -125,14 +127,16 @@ test('panel: live seats need exactly three different keys; ephemeral only when a
   assert.throws(() => new Panel([]), /exactly 3/);
   assert.throws(() => new Panel([KEYS.v1, KEYS.v2]), /exactly 3/);
   assert.throws(() => new Panel([KEYS.v1, KEYS.v1, KEYS.v2]), /different keys/);
-  assert.equal(new Panel([KEYS.v1, KEYS.v2, KEYS.v3]).seats[0]!.signer.address, addr(KEYS.v1));
+  assert.equal(new Panel([KEYS.v1, KEYS.v2, KEYS.v3]).seats[0]!.address, addr(KEYS.v1));
   assert.equal(new Panel([], { allowEphemeral: true }).seats.length, 3);
   assert.throws(() => new Panel([KEYS.v1], { allowEphemeral: true }), /or be empty/);
 });
 
-test('BULL_MODE=http refuses to boot without exactly three VERIFIER_KEYS', () => {
-  assert.throws(() => boot({ verifierKeys: [] }), noKeyIn(/requires VERIFIER_KEYS.*got 0/));
-  assert.throws(() => boot({ verifierKeys: [KEYS.v1, KEYS.v2] }), noKeyIn(/requires VERIFIER_KEYS.*got 2/));
+test('BULL_MODE=http refuses to boot without three verifier services and the Attesta seat address', () => {
+  assert.throws(() => boot({ verifierUrls: [] }), noKeyIn(/requires VERIFIER_URLS.*got 0/));
+  assert.throws(() => boot({ verifierUrls: ['http://a:1', 'http://b:1'] }), noKeyIn(/requires VERIFIER_URLS.*got 2/));
+  assert.throws(() => boot({ attestaSeatAddress: '' }), noKeyIn(/requires ATTESTA_SEAT_ADDRESS/));
+  assert.throws(() => boot({ verifierKeys: [KEYS.v1, KEYS.v2, KEYS.v3] }), noKeyIn(/VERIFIER_KEYS is for local runs and tests only/));
 });
 
 test('http boot refuses a missing executor key or a zero/placeholder treasury', () => {
@@ -146,7 +150,7 @@ test('http boot refuses executor == treasury', () => {
 });
 
 test('http boot refuses executor == Attesta panel seat', () => {
-  assert.throws(() => boot({ verifierKeys: [KEYS.exec, KEYS.v2, KEYS.v3] }), noKeyIn(/executor and Attesta panel seat are the same address/));
+  assert.throws(() => boot({ attestaSeatAddress: addr(KEYS.exec) }), noKeyIn(/executor and Attesta panel seat are the same address/));
 });
 
 test('X402_MODE=http requires a facilitator key that is its own wallet', () => {

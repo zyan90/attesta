@@ -117,6 +117,12 @@ export interface Config {
   executorPrevPrivateKey: string;
   /** Panel seat keys, seat 0 = the disclosed Attesta seat. Exactly three when BULL_MODE=http. */
   verifierKeys: string[];
+  /** The three verifier services (daemons/verifier.ts), seat 0 first. Required for BULL_MODE=http. */
+  verifierUrls: string[];
+  /** Address of seat 0, the disclosed Attesta seat; the API refuses to start if seat 0 reports another. */
+  attestaSeatAddress: string;
+  /** Shared bearer token for the private verifier endpoints (defence in depth on the private network). */
+  verifierToken: string;
   executorAddress: string;
   treasuryAddress: string;
   // pending defaults
@@ -202,6 +208,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     executorSignerPrev: str(env.EXECUTOR_SIGNER_PREV, ''),
     executorPrevPrivateKey: str(env.EXECUTOR_PREV_PRIVATE_KEY, ''),
     verifierKeys: list(env.VERIFIER_KEYS),
+    verifierUrls: list(env.VERIFIER_URLS),
+    attestaSeatAddress: str(env.ATTESTA_SEAT_ADDRESS, ''),
+    verifierToken: str(env.VERIFIER_TOKEN, ''),
     executorAddress: str(env.EXECUTOR_ADDRESS, '0x000000000000000000000000000000000000E1EC'),
     treasuryAddress: str(env.TREASURY_ADDRESS, '0x000000000000000000000000000000000000A77E'),
     intervalSeconds: num(env.INTERVAL_SECONDS, 15 * 60),
@@ -258,6 +267,8 @@ function validate(cfg: Config): Config {
   if (!Number.isFinite(cfg.indexerMaxLagSeconds) || cfg.indexerMaxLagSeconds < 1 || cfg.indexerMaxLagSeconds > 3600) fail('INDEXER_MAX_LAG_SECONDS must be 1-3600');
   // key formats only; which keys a mode requires is enforced at boot (app.ts). Never echo key values.
   const key = /^0x[0-9a-fA-F]{64}$/;
+  if (cfg.verifierUrls.some((u) => !/^https?:\/\/\S+$/.test(u))) fail('VERIFIER_URLS must be comma-separated http(s) URLs');
+  if (cfg.attestaSeatAddress && !/^0x[0-9a-fA-F]{40}$/.test(cfg.attestaSeatAddress)) fail('ATTESTA_SEAT_ADDRESS must be a 0x address');
   if (cfg.verifierKeys.some((k) => !key.test(k))) fail('VERIFIER_KEYS must be comma-separated 0x private keys (64 hex characters each)');
   for (const [k, v] of Object.entries({ EXECUTOR_SIGNER: cfg.executorSigner, EXECUTOR_SIGNER_PREV: cfg.executorSignerPrev, X402_FACILITATOR_SIGNER: cfg.x402.facilitatorSigner })) {
     try {

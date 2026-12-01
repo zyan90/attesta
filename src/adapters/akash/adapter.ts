@@ -18,6 +18,7 @@ import { registerEvidenceVerifier, type AttestationReport } from '../../trust/at
 import { signerFromKey, type Signer } from '../../trust/signing.ts';
 import { AkashError, type AkashClient, type AkashDeployment, type AkashLease, type AkashProvider } from './client.ts';
 import { AKASH_GPU, buildSdl } from './sdl.ts';
+import { activeLease, isEligibleAkashProvider, verifyAkashLease } from './lease.ts';
 
 export const AKASH_PROVIDER_ID = 'prv_akash';
 const LIVE = new Set(['provisioning', 'attesting', 'running', 'streaming', 'slice_verified']);
@@ -63,21 +64,11 @@ export class AkashAdapter {
     if (!isAddress(wallet)) throw new Error('AKASH_PAYOUT_ADDRESS must be a 0x address');
     if (sameAddr(wallet, this.m.d.cfg.treasuryAddress) || sameAddr(wallet, this.m.d.executor.address)) throw new Error('AKASH_PAYOUT_ADDRESS must differ from the treasury and executor');
     const existing = this.m.d.store.get<Provider>('providers', AKASH_PROVIDER_ID);
-    const p: Provider = {
-      id: AKASH_PROVIDER_ID,
-      wallet,
-      payoutWallet: wallet,
-      agentKey: this.signer.address,
-      source: 'akash',
-      trustClass: 'aggregated',
-      region: 'akash',
-      listed: false,
-      nodes: existing?.nodes ?? [],
-      score: existing?.score ?? { verifiedIntervals: 0, failedIntervals: 0, failovers: 0, slashes: 0 },
-      createdAt: existing?.createdAt ?? this.m.now,
-      ...(existing?.bond ? { bond: existing.bond } : {}),
-    };
-    this.m.d.store.put('providers', p);
+    const fields = { wallet, payoutWallet: wallet, agentKey: this.signer.address, source: 'akash' as const, trustClass: 'aggregated' as const, region: 'akash' };
+    // another instance may be booking Akash slots right now: update the record in place (row-locked),
+    // never rewrite it from a stale copy
+    if (existing) this.m.d.store.update<Provider>('providers', AKASH_PROVIDER_ID, (p) => void Object.assign(p, fields));
+    else this.m.d.store.create<Provider>('providers', { id: AKASH_PROVIDER_ID, ...fields, listed: false, nodes: [], score: { verifiedIntervals: 0, failedIntervals: 0, failovers: 0, slashes: 0 }, createdAt: this.m.now });
     this.caller = { key: this.m.issueKeyUnsafe(wallet, 'provider').key };
     if (bondAgreementId && existing?.bond?.agreementId !== bondAgreementId) await this.m.attachBond(AKASH_PROVIDER_ID, bondAgreementId);
     registerEvidenceVerifier({ platforms: ['akash_lease'], verify: (r) => this.verifyLeaseEvidence(r) });
@@ -101,10 +92,7 @@ export class AkashAdapter {
 
   // ---------------------------------------------------------------- inventory
   isEligible(p: AkashProvider) {
-    if (!p.isOnline || !p.isAudited || p.uptime7d < this.cfg.minUptime7d) return false;
-    if (this.cfg.allowlist.length && !this.cfg.allowlist.includes(p.owner)) return false;
-    if (this.cfg.auditors.length && !(p.attributes ?? []).some((a) => a.auditedBy.some((x) => this.cfg.auditors.includes(x)))) return false;
-    return true;
+    return isEligibleAkashProvider(p, this.cfg);
   }
 
   async refreshInventory(force: boolean) {
@@ -299,29 +287,11 @@ export class AkashAdapter {
   }
 
   /** Panel evidence check: each seat independently re-reads the lease from Akash. */
-  async verifyLeaseEvidence(r: AttestationReport): Promise<{ ok: boolean; reason?: string }> {
-    let ev: { dseq: string; provider: string; sku: Sku; gpus: number };
-    try {
-      ev = JSON.parse(Buffer.from(r.evidence ?? '', 'base64').toString('utf8'));
-    } catch {
-      return { ok: false, reason: 'unreadable lease evidence' };
-    }
-    const dep = await this.client.deployment(ev.dseq);
-    const lease = activeLease(dep);
-    if (!lease) return { ok: false, reason: 'Akash lease is not active' };
-    if (lease.id.provider !== ev.provider) return { ok: false, reason: 'lease provider differs from evidence' };
-    if (!this.eligible.some((p) => p.owner === lease.id.provider)) return { ok: false, reason: 'lease provider is not on the audited allowlist' };
-    const want = AKASH_GPU[ev.sku].model;
-    const found = (lease.detectedGpus?.services ?? []).flatMap((s) => s.gpus).filter((g) => g.model === want).reduce((n, g) => n + g.count, 0);
-    if (found < ev.gpus || r.gpu_uuids.length !== ev.gpus) return { ok: false, reason: `Akash detected ${found} x ${want}, expected ${ev.gpus}` };
-    return { ok: true };
+  verifyLeaseEvidence(r: AttestationReport): Promise<{ ok: boolean; reason?: string }> {
+    return verifyAkashLease(r, this.client, (owner) => this.eligible.some((p) => p.owner === owner));
   }
 }
 
-function activeLease(dep: AkashDeployment): AkashLease | undefined {
-  if (dep.deployment.state !== 'active') return undefined;
-  return dep.leases.find((l) => l.state === 'active' && !l.closed_on);
-}
 function ready(l: AkashLease) {
   const svcs = Object.values(l.status?.services ?? {});
   return !!l.detectedGpus && svcs.length > 0 && svcs.every((s) => (s.ready_replicas ?? s.available_replicas ?? 0) >= 1);

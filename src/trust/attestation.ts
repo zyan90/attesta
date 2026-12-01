@@ -71,6 +71,9 @@ export async function checkAttestation(
   if (p) {
     const r = await p.verify(report);
     if (!r.ok) return rec(false, r.reason);
+  } else if (report.platform !== 'gpu') {
+    // fail closed: evidence this seat cannot read (e.g. an Akash lease without Akash access) is never waved through
+    return rec(false, `no verifier for ${String(report.platform)} evidence on this seat`);
   }
   return rec(true);
 }

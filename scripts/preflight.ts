@@ -10,6 +10,7 @@ import { HttpIndexer } from '../src/settlement/indexer.ts';
 import { HttpAkash } from '../src/adapters/akash/client.ts';
 import { isAddress, sameAddr } from '../src/lib/util.ts';
 import { X402 } from '../src/x402/protocol.ts';
+import { RemotePanel } from '../src/trust/panel.ts';
 import { isVaultSpec, parseSignerSpec } from '../src/settlement/signerPort.ts';
 import { YenteSource } from '../src/trust/yente.ts';
 import { CLOUDFLARE_IPV4, CLOUDFLARE_IPV6, CLOUDFLARE_SNAPSHOT_UTC } from '../src/trust/cloudflare-ips.ts';
@@ -121,11 +122,21 @@ if (live.akash) {
   add(ok ? 'PASS' : 'FAIL', 'Akash settlement wallet', ok ? cfg.akash.payoutAddress : 'AKASH_PAYOUT_ADDRESS missing');
   if (ok) roles.akashPayout = cfg.akash.payoutAddress;
 }
-const vk = cfg.verifierKeys;
-const vAddrs = vk.map(keyAddr);
-const vOk = vk.length === LOCKED.panel.size && vAddrs.every(Boolean) && new Set(vAddrs.map((a) => a!.toLowerCase())).size === LOCKED.panel.size;
-add(vOk ? 'PASS' : live.bull ? 'FAIL' : 'WARN', 'verifier panel keys', vOk ? vAddrs.join(', ') : `VERIFIER_KEYS needs ${LOCKED.panel.size} distinct keys (required for BULL_MODE=http; otherwise seat identities change on every restart)`);
-if (vOk) roles.attestaSeat = vAddrs[0]!; // the disclosed Attesta seat votes; it must not also relay, receive fees or pay gas
+// verifier panel: three separate services in live mode, checked exactly as the API checks them at boot
+if (cfg.verifierUrls.length) {
+  try {
+    const panel = new RemotePanel({ urls: cfg.verifierUrls, attestaSeat: cfg.attestaSeatAddress, token: cfg.verifierToken });
+    await panel.connect();
+    add('PASS', 'verifier seats (2-of-3)', panel.seats.map((x, i) => `${i}:${x.address}${i === 0 ? ' (Attesta)' : ''}`).join(', '));
+    roles.attestaSeat = panel.seats[0]!.address; // the disclosed Attesta seat votes; it must not also relay, receive fees or pay gas
+  } catch (e) {
+    add('FAIL', 'verifier seats (2-of-3)', (e as Error).message);
+  }
+} else if (live.bull) {
+  add('FAIL', 'verifier seats (2-of-3)', `VERIFIER_URLS (${LOCKED.panel.size} verifier services) and ATTESTA_SEAT_ADDRESS are required for BULL_MODE=http`);
+} else {
+  add('SKIP', 'verifier seats (2-of-3)', 'in-process seats (local/fake mode only)');
+}
 const entries = Object.entries(roles);
 const clash = entries.flatMap(([a, x], i) => entries.slice(i + 1).filter(([, y]) => sameAddr(x, y)).map(([b]) => `${a}=${b}`));
 if (entries.length > 1) add(clash.length ? 'FAIL' : 'PASS', 'wallet roles are distinct', clash.length ? `same wallet used for ${clash.join(', ')}` : entries.map(([k]) => k).join(', '));
