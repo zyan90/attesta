@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { inspect } from 'node:util';
 import { createApp } from '../src/app.ts';
 import { LOCKED, loadConfig } from '../src/config.ts';
-import { Store } from '../src/lib/store.ts';
+import { memoryStore } from '../src/lib/store.ts';
 import { ChainExecutor } from '../src/settlement/executor.ts';
 import { EnvHexSigner, KmsSigner, TurnkeySigner, parseSignerSpec, restrictSigner, type RemoteSigner, type TxRequest } from '../src/settlement/signerPort.ts';
 import { X402 } from '../src/x402/protocol.ts';
@@ -41,7 +41,7 @@ const stubBull = (arbiter: string, pauseTransaction: unknown = PAUSE) => ({ getS
 test('a mock signer signs the pause to the pinned Streams contract, value 0, chain 4663', async () => {
   const signer = new MockSigner(NEW_KEY);
   const rpc = new FakeRpc(Date.now, () => 0);
-  const ex = new ChainExecutor({ current: signer }, stubBull(signer.address), new Store(':memory:'), { rpc });
+  const ex = new ChainExecutor({ current: signer }, stubBull(signer.address), memoryStore(), { rpc });
   const hash = await ex.pause('7');
   assert.match(hash, /^0x[0-9a-f]{64}$/);
   assert.equal(signer.calls.length, 1);
@@ -56,7 +56,7 @@ test('a mock signer signs the pause to the pinned Streams contract, value 0, cha
 test('another target or any ETH value is refused before the signer is called', async () => {
   const signer = new MockSigner(NEW_KEY);
   const rpc = new FakeRpc(Date.now, () => 0);
-  const store = new Store(':memory:');
+  const store = memoryStore();
   const mk = (pauseTx: unknown) => new ChainExecutor({ current: signer }, stubBull(signer.address, pauseTx), store, { rpc });
   await assert.rejects(mk({ ...PAUSE, to: '0x000000000000000000000000000000000000dEaD' }).pause('1'), /pinned Streams contract/);
   await assert.rejects(mk({ ...PAUSE, value: '1' }).pause('1'), /carries ETH/);
@@ -82,6 +82,7 @@ const live = (over: Record<string, unknown> = {}) =>
     cfg: {
       bullMode: 'http',
       executorSigner: 'env',
+      databaseUrl: 'postgres://unused@localhost/x',
       executorPrivateKey: NEW_KEY,
       treasuryAddress: T,
       verifierKeys: [k('21'), k('22'), k('23')],
@@ -183,6 +184,6 @@ test('rotation: streams naming the old executor as arbiter are still paused (by 
 
 test('without the previous signer, pausing an old-arbiter stream is refused (the market raises Sev-0)', async () => {
   const OLD = addr(OLD_KEY);
-  const ex = new ChainExecutor({ current: new MockSigner(NEW_KEY) }, stubBull(OLD), new Store(':memory:'), { rpc: new FakeRpc(Date.now, () => 0) });
+  const ex = new ChainExecutor({ current: new MockSigner(NEW_KEY) }, stubBull(OLD), memoryStore(), { rpc: new FakeRpc(Date.now, () => 0) });
   await assert.rejects(ex.pause('1'), /executor is not the arbiter/);
 });

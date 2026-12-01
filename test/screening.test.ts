@@ -192,6 +192,7 @@ const live = (over: Record<string, unknown> = {}) =>
       bullMode: 'http',
       executorPrivateKey: k('11'),
       executorSigner: 'env',
+      databaseUrl: 'postgres://unused@localhost/x',
       treasuryAddress: signerFromKey(k('41')).address,
       verifierKeys: [k('21'), k('22'), k('23')],
       sanctionsYenteUrl: 'https://yente.example',

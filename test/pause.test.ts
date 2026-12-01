@@ -11,7 +11,7 @@ import { ChainExecutor } from '../src/settlement/executor.ts';
 import { NonceLedger } from '../src/settlement/nonces.ts';
 import { bumped } from '../src/settlement/confirmer.ts';
 import { EnvHexSigner } from '../src/settlement/signerPort.ts';
-import { Store } from '../src/lib/store.ts';
+import { memoryStore } from '../src/lib/store.ts';
 import { signerFromKey } from '../src/trust/signing.ts';
 import type { Alert } from '../src/engine/market.ts';
 
@@ -71,12 +71,12 @@ test('a pause mined at 12 s: the failure handler returns its hash in under 2 s, 
     assert.ok(Date.now() - t0 < 2000, 'the request did not wait for a receipt');
     assert.ok(rpc.sent.length >= 1, 'pauses broadcast');
     assert.equal(rpc.mined.size, 0, 'nothing mined yet when the handler returned');
-    const audit = w.app.market.d.store.db.prepare(`SELECT payload FROM audit WHERE action = 'stream.pause'`).all() as { payload: string }[];
-    assert.ok(audit.some((r) => /^0x[0-9a-f]{64}$/.test(JSON.parse(r.payload).tx)), 'the pause tx hash is recorded at once');
+    const audit = w.app.market.d.store.auditLog({ action: 'stream.pause' });
+    assert.ok(audit.some((r) => /^0x[0-9a-f]{64}$/.test((r.payload as { tx: string }).tx)), 'the pause tx hash is recorded at once');
     const at = await runConfirmer(w, exec, 20, allPaused(w, live));
     assert.ok(at !== null && at >= 12 && at < 15, `paused at ${at}s`);
     assert.equal(alerts.length, 0);
-    assert.ok((w.app.market.d.store.db.prepare(`SELECT count(*) n FROM audit WHERE action = 'stream.pause_confirmed'`).get() as { n: number }).n >= 1);
+    assert.ok(w.app.market.d.store.auditLog({ action: 'stream.pause_confirmed' }).length >= 1);
   } finally {
     await w.close();
   }
@@ -117,7 +117,7 @@ test('neither copy mined by 15 s: Sev-0 audit row and an onAlert call; the strea
     assert.equal(alerts[0]!.kind, 'pause_failed');
     assert.match(alerts[0]!.message, /not mined within 15 s/);
     assert.match(alerts[0]!.at_utc, /Z$/);
-    const rows = w.app.market.d.store.db.prepare(`SELECT action FROM audit WHERE action IN ('stream.pause_failed', 'alert.sev0')`).all() as { action: string }[];
+    const rows = w.app.market.d.store.auditLog({ action: ['stream.pause_failed', 'alert.sev0'] });
     assert.ok(rows.some((r) => r.action === 'stream.pause_failed') && rows.some((r) => r.action === 'alert.sev0'));
     const doc = w.app.market.getJobDoc(job.id);
     const failed = doc.streams.find((s) => s.streamId === alerts[0]!.stream_id)!;
@@ -140,7 +140,7 @@ test('the worker tick is not blocked by an unmined pause', async () => {
 });
 
 test('nonces are persisted: a restart never reuses one, even if the chain lags', async () => {
-  const store = new Store(':memory:');
+  const store = memoryStore();
   let chainPending = 0;
   const a = new NonceLedger(store, EXEC);
   assert.equal(await a.reserve('pause:1', async () => chainPending), 0);
@@ -178,7 +178,7 @@ test('recovery re-broadcasts recorded transactions and fills reserved-but-unsign
 });
 
 test('safe-send is kept: wrong target, ETH value or a foreign arbiter is refused', async () => {
-  const store = new Store(':memory:');
+  const store = memoryStore();
   const rpc = new FakeRpc(Date.now, () => 0);
   const base = { id: '1', arbiter: EXEC, pauseTransaction: { to: LOCKED.bull.stream, data: '0x8456cb59', value: '0' } };
   const mk = (s: any) => new ChainExecutor({ current: new EnvHexSigner(EXEC_KEY) }, { getStream: async () => s } as any, store, { rpc });

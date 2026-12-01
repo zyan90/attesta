@@ -14,6 +14,7 @@
     "akash:check": "node scripts/akash-check.ts",
     "x402:check": "node scripts/x402-check.ts",
     "preflight": "node scripts/preflight.ts",
+    "migrate:sqlite": "node scripts/migrate-sqlite.ts",
     "testnet:deploy-usdg": "node scripts/testnet/deploy-test-usdg.ts",
     "testnet:fund-wallet": "node scripts/testnet/fund-wallet.ts",
     "provider-agent": "node daemons/provider-agent.ts",
@@ -22,11 +23,13 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
+    "pg": "8.13.1",
     "viem": "2.57.20",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "24.0.0",
+    "@types/pg": "8.11.10",
     "solc": "0.8.38",
     "typescript": "5.8.3"
   }

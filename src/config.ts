@@ -86,6 +86,8 @@ export interface Config {
   freeRequestsPerMinute: number;
   port: number;
   dbPath: string;
+  /** Postgres connection string (Railway: ${{Postgres.DATABASE_URL}}); required in http modes. */
+  databaseUrl: string;
   publicBaseUrl: string;
   bullMode: 'http' | 'fake';
   bullApiBase: string;
@@ -172,6 +174,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     freeRequestsPerMinute: num(env.FREE_REQUESTS_PER_MINUTE, 60),
     port: num(env.PORT, 8787),
     dbPath: str(env.DB_PATH, './attesta.db'),
+    databaseUrl: str(env.DATABASE_URL, ''),
     publicBaseUrl: str(env.PUBLIC_BASE_URL, 'http://localhost:8787'),
     bullMode: mode('BULL_MODE', env.BULL_MODE, ['fake', 'http'], 'fake'),
     bullApiBase: str(env.BULL_API_BASE, 'https://www.bull.family'),
@@ -233,6 +236,7 @@ function validate(cfg: Config): Config {
   if (!Number.isInteger(cfg.sanctionsYenteTimeoutMs) || cfg.sanctionsYenteTimeoutMs < 500 || cfg.sanctionsYenteTimeoutMs > 30_000) fail('SANCTIONS_YENTE_TIMEOUT_MS must be 500-30000');
   if (cfg.blockedCountries.some((c) => !/^[A-Z]{2}$/.test(c))) fail('BLOCKED_COUNTRIES must be comma-separated ISO 3166-1 alpha-2 codes (e.g. KP,IR,CU,SY)');
   if (cfg.edgeClientIpHeader && !/^[a-z0-9-]+$/.test(cfg.edgeClientIpHeader)) fail('EDGE_CLIENT_IP_HEADER must be a header name such as x-real-ip');
+  if (cfg.databaseUrl && !/^postgres(ql)?:\/\/\S+$/.test(cfg.databaseUrl)) fail('DATABASE_URL must be a postgres:// or postgresql:// URL');
   // key formats only; which keys a mode requires is enforced at boot (app.ts). Never echo key values.
   const key = /^0x[0-9a-fA-F]{64}$/;
   if (cfg.verifierKeys.some((k) => !key.test(k))) fail('VERIFIER_KEYS must be comma-separated 0x private keys (64 hex characters each)');

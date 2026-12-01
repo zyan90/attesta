@@ -1,6 +1,6 @@
 // Wires config, store, Bull, executor, panel, screening and supply adapters into one Market.
 import { LOCKED, NETWORK, loadConfig, type Config } from './config.ts';
-import { Store } from './lib/store.ts';
+import { openStore, type Store } from './lib/store.ts';
 import { isAddress, sameAddr, systemClock, type Clock } from './lib/util.ts';
 import { Market, type Alert } from './engine/market.ts';
 import type { Confirmer } from './settlement/confirmer.ts';
@@ -31,6 +31,8 @@ export interface App {
   init(): Promise<void>;
   /** One worker pass: supply adapters, then the engine. */
   tick(): Promise<void>;
+  /** The document store (Postgres or SQLite); closed by the runtime on shutdown. */
+  store: Store;
   /** Watches broadcast pauses off the tick (chain executor only); started and stopped by the runtime. */
   confirmer?: Confirmer;
 }
@@ -65,7 +67,7 @@ function liveSigner(mode: string, name: string, spec: string, envKey: string, ke
 
 type CfgOverride = Partial<Omit<Config, 'akash' | 'x402'>> & { akash?: Partial<Config['akash']>; x402?: Partial<Config['x402']> };
 
-export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: string; log?: (m: string, x?: unknown) => void; onAlert?: (a: Alert) => void } = {}): App {
+export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: string; store?: Store; log?: (m: string, x?: unknown) => void; onAlert?: (a: Alert) => void } = {}): App {
   const base = loadConfig();
   const cfg: Config = { ...base, ...opts.cfg, akash: { ...base.akash, ...opts.cfg?.akash }, x402: { ...base.x402, ...opts.cfg?.x402 } } as Config;
   const clock = opts.clock ?? systemClock;
@@ -87,6 +89,8 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
   if ((httpBull || httpX402) && zeroAddr(cfg.treasuryAddress)) throw new Error(`TREASURY_ADDRESS must be a real, non-zero wallet when ${httpBull ? 'BULL_MODE' : 'X402_MODE'}=http`);
   if (cfg.akash.mode === 'http' && !isPrivateKey(cfg.akash.agentKey)) throw new Error('AKASH_MODE=http requires AKASH_AGENT_KEY (signs Akash lease attestations and meters)');
   if (cfg.bullPartnerRef && !isAddress(cfg.bullPartnerRef)) throw new Error('BULL_PARTNER_REF must be a 0x address');
+  // money state lives in Postgres: SQLite is for local runs and tests only
+  if ((httpBull || httpX402) && !cfg.databaseUrl) throw new Error(`${httpBull ? 'BULL_MODE' : 'X402_MODE'}=http requires DATABASE_URL (Postgres); SQLite is for local runs and tests only`);
   // compliance gates for live money: real screening, an unspoofable country, an operator geo policy
   if (httpBull || httpX402) {
     const m = httpBull ? 'BULL_MODE' : 'X402_MODE';
@@ -116,7 +120,8 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
       if (sameAddr(roles[i]![1], roles[j]![1])) throw new Error(`wallet roles must be different wallets: ${roles[i]![0]} and ${roles[j]![0]} are the same address`);
     }
   }
-  const store = new Store(opts.dbPath ?? cfg.dbPath);
+  // an explicit store or dbPath (tests, scripts) wins; otherwise Postgres when configured, else the local SQLite file
+  const store: Store = opts.store ? opts.store : opts.dbPath !== undefined ? openStore({ sqlitePath: opts.dbPath }) : openStore({ ...(cfg.databaseUrl ? { databaseUrl: cfg.databaseUrl } : {}), sqlitePath: cfg.dbPath });
   let bull: BullClient;
   let executor: Executor;
   let fakeBull: FakeBull | undefined;
@@ -165,6 +170,7 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
 
   return {
     cfg,
+    store,
     market,
     bull,
     ...(x402 ? { x402 } : {}),

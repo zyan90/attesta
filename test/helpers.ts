@@ -1,6 +1,7 @@
 // Test harness: real API over HTTP, FakeBull + ManualClock so 15-minute intervals run instantly.
 import type { AddressInfo } from 'node:net';
 import { createApp, type App } from '../src/app.ts';
+import type { Store } from '../src/lib/store.ts';
 import { buildApi } from '../src/api/server.ts';
 import { ManualClock } from '../src/lib/util.ts';
 import { createClient, type AttestaClient } from '../src/sdk/client.ts';
@@ -37,9 +38,9 @@ export interface Prov {
 
 let seq = 0;
 
-export async function world(cfg: Record<string, unknown> = {}): Promise<World> {
+export async function world(cfg: Record<string, unknown> = {}, opts: { store?: Store } = {}): Promise<World> {
   const clock = new ManualClock();
-  const app = createApp({ clock, dbPath: ':memory:', cfg: { bullMode: 'fake', intervalSeconds: 900, ...cfg } as any });
+  const app = createApp({ clock, ...(opts.store ? { store: opts.store } : { dbPath: ':memory:' }), cfg: { bullMode: 'fake', intervalSeconds: 900, ...cfg } as any });
   await app.init();
   const api = buildApi(app.market, app.fakeBull, app.x402, app.x402Chain);
   const server = api.server();
@@ -60,7 +61,7 @@ export async function world(cfg: Record<string, unknown> = {}): Promise<World> {
     clock,
     bull,
     url,
-    close: () => new Promise((r) => server.close(() => r())),
+    close: () => new Promise<void>((r) => server.close(() => r())).then(() => app.store.close()),
     buyer: { signer: buyerSigner, client: await login(buyerSigner, 'buyer') },
     providers: [],
     async addProvider(opts = {}) {

@@ -29,6 +29,8 @@ import { verifyText } from '../trust/signing.ts';
 
 const C = { jobs: 'jobs', quotes: 'quotes', previews: 'previews', providers: 'providers', policies: 'policies', keys: 'api_keys', challenges: 'challenges', credits: 'credits', receipts: 'receipts', mutations: 'mutations', meterNonces: 'meter_nonces', usedStreams: 'used_streams' };
 const METER_GRACE_S = 90;
+/** How long a request waits for another instance to release a job/node lock before answering 409. */
+const LOCK_WAIT_MS = 10_000;
 
 export interface Deps {
   cfg: Config;
@@ -664,7 +666,8 @@ export class Market {
   }
 
   // Per-key async mutex. The worker tick and API calls interleave across awaits (Bull, chain);
-  // every job mutation runs under its job's lock so updates are never lost.
+  // every job mutation runs under its job's lock so updates are never lost. Across instances the
+  // same key is also held as a Postgres advisory lock (always granted on SQLite, one process).
   private locks = new Map<string, Promise<void>>();
   async locked<T>(key: string, fn: () => Promise<T>): Promise<T> {
     const prev = this.locks.get(key) ?? Promise.resolve();
@@ -674,7 +677,16 @@ export class Market {
     this.locks.set(key, tail);
     await prev;
     try {
-      return await fn();
+      const deadline = Date.now() + LOCK_WAIT_MS;
+      while (!this.d.store.tryLock(key)) {
+        if (Date.now() > deadline) throw conflict('busy', `another Attesta instance is working on this ${key.split(':')[0]}; retry`);
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      try {
+        return await fn();
+      } finally {
+        this.d.store.unlock(key);
+      }
     } finally {
       release();
       if (this.locks.get(key) === tail) this.locks.delete(key);

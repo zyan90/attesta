@@ -55,6 +55,23 @@ try {
   add('FAIL', 'contract checks', (e as Error).message.split('\n')[0]!);
 }
 
+// ---------------------------------------------------------------- storage
+if (cfg.databaseUrl) {
+  try {
+    const { default: pgmod } = await import('pg');
+    const c = new pgmod.Client({ connectionString: cfg.databaseUrl, application_name: 'attesta-preflight' });
+    await c.connect();
+    const v = await c.query('SHOW server_version');
+    const marker = await c.query("SELECT to_regclass('docs') IS NOT NULL AS has_docs");
+    await c.end();
+    add('PASS', 'Postgres (DATABASE_URL)', `reachable, server ${v.rows[0].server_version}${marker.rows[0].has_docs ? ', tables present' : ', tables are created on first boot'}`);
+  } catch (e) {
+    add('FAIL', 'Postgres (DATABASE_URL)', `unreachable: ${(e as Error).message.replace(/postgres(ql)?:\/\/\S+/g, 'postgres://***')}`);
+  }
+} else {
+  add(live.bull || live.x402 ? 'FAIL' : 'WARN', 'Postgres (DATABASE_URL)', `not set: using SQLite at ${cfg.dbPath} (local only; live modes require Postgres)`);
+}
+
 // ---------------------------------------------------------------- wallets and roles
 const roles: Record<string, string> = {};
 const keyAddr = (k: string) => {

@@ -36,6 +36,7 @@ test('.env.example lists every environment variable the server reads', () => {
   };
   scan(join(root, 'src'));
   read.delete('TZ'); // set by the process itself, not configuration
+  read.delete('RAILWAY_ENVIRONMENT_NAME'); // set by Railway itself, not configuration
   const listed = new Set(entries.map((e) => e.name));
   assert.deepEqual([...read].filter((n) => !listed.has(n)).sort(), [], 'add these names to .env.example');
 });

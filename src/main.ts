@@ -97,19 +97,22 @@ export async function startRuntime(app: App, opts: { port: number; host?: string
 }
 
 export async function main(log: Log = defaultLog) {
-  ensureDbDir(loadConfig().dbPath);
+  const boot = loadConfig();
+  if (!boot.databaseUrl) ensureDbDir(boot.dbPath);
   // Sev-0 alerts go to the log with a fixed prefix so a Railway log alert can match on it
   const app = createApp({ log, onAlert: (a) => log(`[ALERT ${a.severity.toUpperCase()}] ${a.kind} job=${a.job_id} stream=${a.stream_id}: ${a.message}`) });
   await app.init();
   const rt = await startRuntime(app, { port: app.cfg.port, log });
   log(`attesta listening on ${rt.host}:${rt.port} (chain ${LOCKED.chainId}, bull=${app.cfg.bullMode}, akash=${app.cfg.akash.mode}, x402=${app.cfg.x402.mode}, interval=${app.cfg.intervalSeconds}s, executor=${app.market.d.executor.address})`);
   if (app.cfg.bullMode === 'fake') log('BULL_MODE=fake: payments are simulated in memory. Set BULL_MODE=http for Robinhood Chain.');
+  log(`store: ${app.store.kind}${app.store.kind === 'sqlite' ? ` (${app.cfg.dbPath})` : ''}`);
+  if (app.store.kind === 'sqlite' && process.env.RAILWAY_ENVIRONMENT_NAME) log('DEPRECATED: the SQLite volume at /app/data is deprecated on Railway; add Postgres, set DATABASE_URL and run scripts/migrate-sqlite.ts once');
   const onSignal = (sig: NodeJS.Signals) => {
     // hard stop if anything hangs past the cap
     setTimeout(() => process.exit(1), SHUTDOWN_TICK_CAP_MS + 5_000).unref();
     rt.shutdown(sig).then(
       () => {
-        app.market.d.store.db.close(); // flush SQLite (WAL) before exit
+        app.store.close(); // flush SQLite (WAL) / end the Postgres session before exit
         process.exit(0);
       },
       (e) => {

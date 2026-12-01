@@ -1,5 +1,9 @@
 # Railway service config (keys and types per https://railway.com/railway.schema.json).
-# Variables (secrets included) are set in Railway, never here. Attach a volume at /app/data.
+# Variables (secrets included) are set in Railway, never here.
+# Storage: Postgres via DATABASE_URL (reference ${{Postgres.DATABASE_URL}}); required for live modes.
+# DEPRECATED: the /app/data volume (SQLite). Copy it once with
+#   railway ssh -- node scripts/migrate-sqlite.ts --from /app/data/attesta.db
+# then detach the volume.
 # Note: Railway marks Config as Code deprecated in favour of Infrastructure as Code
 # (.railway/railway.ts); existing files keep working until 2027-01-01.
 
