@@ -220,3 +220,18 @@ test('config rejects malformed screening settings', async () => {
   assert.throws(() => loadConfig({ SANCTIONS_YENTE_URL: 'yente.local' } as any), /SANCTIONS_YENTE_URL/);
   assert.throws(() => loadConfig({ SANCTIONS_YENTE_TIMEOUT_MS: '10' } as any), /SANCTIONS_YENTE_TIMEOUT_MS/);
 });
+
+test('health reports how this request was classified, and a spoof never earns a country', async () => {
+  const w = await world({ trustedEdge: 'cloudflare', edgeClientIpHeader: 'x-real-ip' });
+  try {
+    const h = async (headers: Record<string, string>) => ((await (await fetch(`${w.url}/v1/health`, { headers })).json()) as any).edge;
+    assert.deepEqual(await h({ 'x-real-ip': '8.8.8.8', 'cf-ipcountry': 'KP', 'x-country-code': 'KP' }), { trusted: 'cloudflare', client_ip_from: 'x-real-ip', client_ip: '8.8.8.8', via_cloudflare: false, country: null });
+    assert.deepEqual(await h({ 'x-real-ip': CF_IP, 'cf-ipcountry': 'DE' }), { trusted: 'cloudflare', client_ip_from: 'x-real-ip', client_ip: CF_IP, via_cloudflare: true, country: 'DE' });
+    w.app.cfg.edgeClientIpHeader = '';
+    const peer = await h({ 'x-real-ip': CF_IP, 'cf-ipcountry': 'DE' });
+    assert.equal(peer.client_ip_from, 'tcp_peer');
+    assert.equal(peer.country, null, 'x-real-ip is ignored unless configured');
+  } finally {
+    await w.close();
+  }
+});

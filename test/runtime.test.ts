@@ -24,7 +24,7 @@ test('listens on 0.0.0.0 and serves an unauthenticated health check with no secr
     const r = await fetch(`http://127.0.0.1:${rt.port}/v1/health`);
     assert.equal(r.status, 200);
     const body: any = await r.json();
-    assert.deepEqual(Object.keys(body).sort(), ['bullMode', 'chainId', 'status', 'time_utc']);
+    assert.deepEqual(Object.keys(body).sort(), ['bullMode', 'chainId', 'edge', 'status', 'time_utc']);
     assert.equal(body.status, 'ok');
     assert.equal(body.bullMode, 'fake');
     assert.equal(body.chainId, 4663);

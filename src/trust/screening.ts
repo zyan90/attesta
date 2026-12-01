@@ -55,6 +55,13 @@ export async function screenWallet(src: SanctionsSource, wallet: string, failClo
 
 export type TrustedEdge = 'cloudflare' | 'none';
 
+const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
+
+/** The connecting IP as this deployment sees it: the platform proxy's header, or the TCP peer. */
+export function connectingIp(req: Pick<IncomingMessage, 'headers' | 'socket'>, clientIpHeader = ''): string | null {
+  return (clientIpHeader ? one(req.headers[clientIpHeader.toLowerCase()])?.trim() : req.socket?.remoteAddress) || null;
+}
+
 /**
  * The client country, or null when it cannot be trusted. Only Cloudflare's CF-IPCountry is read,
  * and only when the connecting IP is in Cloudflare's published ranges. Generic headers such as
@@ -64,8 +71,7 @@ export type TrustedEdge = 'cloudflare' | 'none';
  */
 export function requestCountry(req: Pick<IncomingMessage, 'headers' | 'socket'>, edge: TrustedEdge, clientIpHeader = ''): string | null {
   if (edge !== 'cloudflare') return null;
-  const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
-  const peer = clientIpHeader ? one(req.headers[clientIpHeader.toLowerCase()])?.trim() : req.socket?.remoteAddress;
+  const peer = connectingIp(req, clientIpHeader);
   if (!isCloudflareIp(peer)) return null;
   const c = one(req.headers['cf-ipcountry'])?.trim().toUpperCase();
   if (!c || !/^[A-Z]{2}$/.test(c) || c === 'XX' || c === 'T1') return null;

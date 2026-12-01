@@ -5,7 +5,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { AppError, bad, sha256 } from '../lib/util.ts';
 import type { Market, Caller } from '../engine/market.ts';
 import type { Preview } from '../domain/types.ts';
-import { requestCountry } from '../trust/screening.ts';
+import { connectingIp, requestCountry } from '../trust/screening.ts';
+import { isCloudflareIp } from '../trust/cloudflare-ips.ts';
 import { handleMcp } from '../mcp/server.ts';
 import type { FakeBull } from '../settlement/fakeBull.ts';
 import type { X402Routes } from '../x402/routes.ts';
@@ -77,8 +78,19 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
   const s = (v: string | null) => (v === null ? undefined : v);
 
   // ---------------------------------------------------------------- public
-  // unauthenticated liveness for Railway's healthcheck: never include keys, addresses or config values
-  add('GET', '/v1/health', () => ({ status: 'ok', time_utc: utcMs(m.now), bullMode: m.d.cfg.bullMode, chainId: LOCKED.chainId }));
+  // unauthenticated liveness for Railway's healthcheck: never include keys, wallet addresses or secrets
+  // `edge` shows the caller how THIS request was classified (their own IP, never anyone else's), so an
+  // operator can check that only Cloudflare-routed requests get a country and direct ones cannot fake it
+  add('GET', '/v1/health', ({ req }) => {
+    const ip = connectingIp(req, m.d.cfg.edgeClientIpHeader);
+    return {
+      status: 'ok',
+      time_utc: utcMs(m.now),
+      bullMode: m.d.cfg.bullMode,
+      chainId: LOCKED.chainId,
+      edge: { trusted: m.d.cfg.trustedEdge, client_ip_from: m.d.cfg.edgeClientIpHeader || 'tcp_peer', client_ip: ip, via_cloudflare: isCloudflareIp(ip), country: requestCountry(req, m.d.cfg.trustedEdge, m.d.cfg.edgeClientIpHeader) },
+    };
+  });
   add('GET', '/v1/skus', () => ({ skus: m.skus() }));
   add('GET', '/v1/offers', ({ query: q }) => ({
     offers: m.offers({ sku: s(q.get('sku')) as any, gpus: n(q.get('gpus')), region: s(q.get('region')), trust_class: s(q.get('trust_class')) as any, max_usd_per_hour: s(q.get('max_usd_per_hour')), limit: n(q.get('limit')) } as any),
