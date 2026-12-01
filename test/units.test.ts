@@ -97,7 +97,7 @@ const liveCfg = (over: Record<string, unknown> = {}) => ({
   indexerUrl: 'http://indexer.unused:42069',
   treasuryAddress: TREASURY,
   verifierKeys: [],
-  verifierUrls: ['http://seat0.internal:8081', 'http://seat1.internal:8081', 'http://seat2.internal:8081'],
+  verifierToken: 'test-verifier-token-0123456789', verifierUrls: ['http://seat0.internal:8081', 'http://seat1.internal:8081', 'http://seat2.internal:8081'],
   attestaSeatAddress: addr(KEYS.v1),
   sanctionsYenteUrl: 'https://yente.example',
   trustedEdge: 'cloudflare',
@@ -132,8 +132,8 @@ test('panel: live seats need exactly three different keys; ephemeral only when a
 });
 
 test('BULL_MODE=http refuses to boot without three verifier services and the Attesta seat address', () => {
-  assert.throws(() => boot({ verifierUrls: [] }), noKeyIn(/requires VERIFIER_URLS.*got 0/));
-  assert.throws(() => boot({ verifierUrls: ['http://a:1', 'http://b:1'] }), noKeyIn(/requires VERIFIER_URLS.*got 2/));
+  assert.throws(() => boot({ verifierToken: 'test-verifier-token-0123456789', verifierUrls: [] }), noKeyIn(/requires VERIFIER_URLS.*got 0/));
+  assert.throws(() => boot({ verifierToken: 'test-verifier-token-0123456789', verifierUrls: ['http://a:1', 'http://b:1'] }), noKeyIn(/requires VERIFIER_URLS.*got 2/));
   assert.throws(() => boot({ attestaSeatAddress: '' }), noKeyIn(/requires ATTESTA_SEAT_ADDRESS/));
   assert.throws(() => boot({ verifierKeys: [KEYS.v1, KEYS.v2, KEYS.v3] }), noKeyIn(/VERIFIER_KEYS is for local runs and tests only/));
 });

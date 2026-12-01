@@ -92,6 +92,7 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
   if (httpBull) {
     if (cfg.verifierUrls.length !== LOCKED.panel.size) throw new Error(`BULL_MODE=http requires VERIFIER_URLS: the ${LOCKED.panel.size} verifier services, seat 0 (the disclosed Attesta seat) first; got ${cfg.verifierUrls.length}`);
     if (!isAddress(cfg.attestaSeatAddress)) throw new Error('BULL_MODE=http requires ATTESTA_SEAT_ADDRESS (the address of verifier seat 0, the disclosed Attesta seat)');
+    if (cfg.verifierToken.length < 24) throw new Error('BULL_MODE=http requires VERIFIER_TOKEN (24+ random characters, the same on the API and all three seats): without it anyone who can reach a seat can get votes signed');
     if (cfg.verifierKeys.length) throw new Error('VERIFIER_KEYS is for local runs and tests only: with BULL_MODE=http the seat keys live in the verifier services (VERIFIER_URLS)');
   }
   if (cfg.verifierUrls.length && cfg.verifierUrls.length !== LOCKED.panel.size) throw new Error(`VERIFIER_URLS must list exactly ${LOCKED.panel.size} verifier services`);

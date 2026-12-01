@@ -302,6 +302,7 @@ function validate(cfg: Config): Config {
   if (cfg.corsOrigins.some((o) => o !== '*' && !/^https?:\/\/[A-Za-z0-9.-]+(:\d{1,5})?$/.test(o))) fail('CORS_ORIGINS must be exact origins like https://app.example.com (no paths), comma-separated');
   if (cfg.sentryDsn && !/^https:\/\/[^@\s]+@[^/\s]+\/\d+$/.test(cfg.sentryDsn)) fail('SENTRY_DSN must look like https://<key>@<host>/<projectId>');
   if (cfg.metricsToken && cfg.metricsToken.length < 16) fail('METRICS_TOKEN must be at least 16 characters');
+  if (cfg.verifierToken && cfg.verifierToken.length < 24) fail('VERIFIER_TOKEN must be at least 24 characters');
   if (cfg.verifierUrls.some((u) => !/^https?:\/\/\S+$/.test(u))) fail('VERIFIER_URLS must be comma-separated http(s) URLs');
   if (cfg.attestaSeatAddress && !/^0x[0-9a-fA-F]{40}$/.test(cfg.attestaSeatAddress)) fail('ATTESTA_SEAT_ADDRESS must be a 0x address');
   if (cfg.verifierKeys.some((k) => !key.test(k))) fail('VERIFIER_KEYS must be comma-separated 0x private keys (64 hex characters each)');

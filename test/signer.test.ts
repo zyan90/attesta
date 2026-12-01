@@ -89,7 +89,7 @@ const live = (over: Record<string, unknown> = {}) =>
       executorPrivateKey: NEW_KEY,
       treasuryAddress: T,
       verifierKeys: [],
-      verifierUrls: ['http://seat0.internal:8081', 'http://seat1.internal:8081', 'http://seat2.internal:8081'],
+      verifierToken: 'test-verifier-token-0123456789', verifierUrls: ['http://seat0.internal:8081', 'http://seat1.internal:8081', 'http://seat2.internal:8081'],
       attestaSeatAddress: signerFromKey(k('21')).address,
       sanctionsYenteUrl: 'https://yente.example',
       trustedEdge: 'cloudflare',

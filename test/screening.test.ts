@@ -196,7 +196,7 @@ const live = (over: Record<string, unknown> = {}) =>
       indexerUrl: 'http://indexer.unused:42069',
       treasuryAddress: signerFromKey(k('41')).address,
       verifierKeys: [],
-      verifierUrls: ['http://seat0.internal:8081', 'http://seat1.internal:8081', 'http://seat2.internal:8081'],
+      verifierToken: 'test-verifier-token-0123456789', verifierUrls: ['http://seat0.internal:8081', 'http://seat1.internal:8081', 'http://seat2.internal:8081'],
       attestaSeatAddress: signerFromKey(k('21')).address,
       sanctionsYenteUrl: 'https://yente.example',
       trustedEdge: 'cloudflare',

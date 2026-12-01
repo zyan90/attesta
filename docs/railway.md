@@ -28,7 +28,7 @@ Per seat, set:
 - `VERIFIER_SEAT` = `0`, `1` or `2`
 - `VERIFIER_PRIVATE_KEY` = a key used by this seat only (never shared between seats, never the executor,
   treasury or facilitator key)
-- `VERIFIER_TOKEN` = the same random value on all three seats and on the API
+- `VERIFIER_TOKEN` = the same random value (24+ characters) on all three seats and on the API; **required**: the API and every seat refuse to start without it
 - `PORT` = e.g. `8081`
 - optional, to re-read Akash leases itself: `AKASH_API_KEY` (plus `AKASH_API_BASE`, `AKASH_AUDITORS`,
   `AKASH_PROVIDER_ALLOWLIST`, `AKASH_MIN_UPTIME_7D`). Without it, the seat votes Akash lease evidence down.

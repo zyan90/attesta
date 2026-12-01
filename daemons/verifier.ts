@@ -103,11 +103,14 @@ async function main() {
   const seat = Number(process.env.VERIFIER_SEAT);
   const key = process.env.VERIFIER_PRIVATE_KEY ?? '';
   if (!key) throw new Error('VERIFIER_PRIVATE_KEY is required: each seat keeps one persistent key (its address is its identity on receipts)');
+  const token = process.env.VERIFIER_TOKEN ?? '';
+  // a seat signs whatever evidence it is sent: only the API (holding the shared token) may ask it
+  if (token.length < 24 && process.env.VERIFIER_ALLOW_NO_TOKEN !== 'local-only') throw new Error('VERIFIER_TOKEN is required (24+ random characters, the same on the API and all three seats)');
   const akashKey = process.env.AKASH_API_KEY ?? '';
   const v = createVerifier({
     seat,
     privateKey: key,
-    ...(process.env.VERIFIER_TOKEN ? { token: process.env.VERIFIER_TOKEN } : {}),
+    ...(token ? { token } : {}),
     ...(akashKey
       ? { akash: { client: new HttpAkash(process.env.AKASH_API_BASE || 'https://console-api.akash.network', akashKey), rules: { minUptime7d: Number(process.env.AKASH_MIN_UPTIME_7D || 0.9), allowlist: (process.env.AKASH_PROVIDER_ALLOWLIST ?? '').split(',').filter(Boolean), auditors: (process.env.AKASH_AUDITORS ?? 'akash1365yvmc4s7awdyj3n2sav7xfx76adc6dnmlx63').split(',').filter(Boolean) } } }
       : {}),
