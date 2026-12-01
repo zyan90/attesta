@@ -102,7 +102,7 @@ test('HttpIndexer: reads streams, refuses another contract, measures lag against
     '/status': [200, { robinhood: { id: LOCKED.chainId, block: { number: 5, timestamp: 1_000 } } }],
     '/attesta/pins': [200, { chainId: LOCKED.chainId, stream: LOCKED.bull.stream.toLowerCase(), agreement: LOCKED.bull.agreement.toLowerCase() }],
     '/attesta/streams/7': [200, row()],
-    '/attesta/streams/8': [200, row({ id: '8', contract: '0x80ad26c36aacfc4b846b8b81aa2c7acc762f9e39' })],
+    '/attesta/streams/8': [200, row({ id: '8', contract: LOCKED.bull.previous.stream.toLowerCase() })],
   });
   try {
     const ix = new HttpIndexer(p.url, 'http://unused', async () => 1_012);
@@ -127,14 +127,14 @@ const trust = (contracts: Record<string, string>, extra: Record<string, unknown>
 
 test('trustPinDrift: equal pins pass; a redeploy is reported with the old address as previous', () => {
   assert.deepEqual(trustPinDrift(trust({ escrow: LOCKED.bull.escrow, agreement: LOCKED.bull.agreement, stream: LOCKED.bull.stream })).drift, []);
-  const r = trustPinDrift(trust({ escrow: LOCKED.bull.escrow, agreement: LOCKED.bull.agreement, stream: '0x80ad26c36aAcfC4b846B8B81AA2C7Acc762f9e39' }, { previousStreams: [LOCKED.bull.stream] }));
+  const r = trustPinDrift(trust({ escrow: LOCKED.bull.escrow, agreement: LOCKED.bull.agreement, stream: '0x1111111111111111111111111111111111111111' }, { previousStreams: [LOCKED.bull.stream] }));
   assert.deepEqual(r.drift.map((d) => [d.contract, d.pinnedIsPrevious]), [['stream', true]]);
   assert.equal(trustPinDrift({ chains: [] }).chainListed, false);
 });
 
 test('a pin mismatch fails preflight', async () => {
   const p = await fakePonder({
-    '/api/v1/trust': [200, trust({ escrow: LOCKED.bull.escrow, agreement: LOCKED.bull.agreement, stream: '0x80ad26c36aAcfC4b846B8B81AA2C7Acc762f9e39' }, { previousStreams: [LOCKED.bull.stream] })],
+    '/api/v1/trust': [200, trust({ escrow: LOCKED.bull.escrow, agreement: LOCKED.bull.agreement, stream: '0x1111111111111111111111111111111111111111' }, { previousStreams: [LOCKED.bull.stream] })],
     '/': [500, { error: 'no rpc here' }],
   });
   try {
@@ -146,7 +146,7 @@ test('a pin mismatch fails preflight', async () => {
       child.on('close', (code) => ok({ code, text }));
     });
     assert.equal(out.code, 1, out.text);
-    assert.match(out.text, /FAIL\s+Bull contract pins\s+stream: pinned 0xF02aD48D/);
+    assert.match(out.text, /FAIL\s+Bull contract pins\s+stream: pinned 0x80ad26c3/);
     assert.match(out.text, /PREVIOUS deployment: Bull redeployed/);
   } finally {
     await p.close();

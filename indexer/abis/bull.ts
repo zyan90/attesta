@@ -2,7 +2,8 @@
 // taken from a verified source file. Every signature below is proven, not guessed:
 //
 //  1. keccak256(signature) equals a PUSH32 topic constant in the deployed bytecode of the pinned
-//     contract (LOCKED.bull.stream / LOCKED.bull.agreement on chain 4663), read 2026-12-01 UTC.
+//     contracts (LOCKED.bull.stream / LOCKED.bull.agreement on chain 4663) AND of the superseded ones
+//     (LOCKED.bull.previous), read 2026-12-01 UTC: both generations emit identical events.
 //  2. Which parameters are indexed comes from the LOGn opcode that consumes that topic in the same
 //     bytecode (LOG2 = 1 indexed, ...). This method was checked against real logs for StreamCreated
 //     (LOG4), Withdrawn (LOG3) and Cancelled (LOG2) before being used for the others.

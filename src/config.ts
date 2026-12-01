@@ -36,14 +36,25 @@ export const LOCKED = {
   takeBps: { default: 500, bondedDirect: 300 },
   maxJobUsdg: '1000', // until Bull is audited
   panel: { size: 3, threshold: 2 },
-  // Pinned from https://www.bull.family/api/v1/trust (fetched 2026-11-30). Re-check before every release.
+  // Pinned from https://www.bull.family/api/v1/trust. Re-check before every release (preflight does).
+  // Repinned 2026-12-01 (UTC) after Bull redeployed; the old addresses are listed by Bull as previous
+  // deployments. Verified before repinning: Bull's live POST /api/v1/streams targets the new Streams
+  // contract with the same createStream selector and word layout; the new contracts have code on
+  // chain 4663 and emit the same events with the same indexing as the old ones (bytecode topics).
   bull: {
-    escrow: '0xd961cA37e339E14e0D3478383a252E218fe7aa4a',
-    agreement: '0x7AB58fAAe65eFCF0037635382cAA546EaC233DA6',
-    stream: '0xF02aD48D7Ae63F17941E78AAF228C1450Db13891',
+    escrow: '0xb051549B70da74216468BdE2dbCBD0d7d2d5f5F9',
+    agreement: '0x68EA365B103f98392B1e5Be9f38d4AD47B5178Ed',
+    stream: '0x80ad26c36aAcfC4b846B8B81AA2C7Acc762f9e39',
     createStreamSelector: '0x7257808e',
     approveSelector: '0x095ea7b3',
-    sdkSha256: '6b43c5be3cce4a1f0ac3206f51488731744ba973ebf9d40d2ebcac19340638bf',
+    sdkSha256: '2b6eb7057b0838b0b30b81fbfd2efb27f18bf2c9c8215172ff6a9b81c220cea2',
+    /** Superseded pins (2026-11-30 .. 2026-12-01). Not used for new streams; kept for audit. */
+    previous: {
+      escrow: '0xd961cA37e339E14e0D3478383a252E218fe7aa4a',
+      agreement: '0x7AB58fAAe65eFCF0037635382cAA546EaC233DA6',
+      stream: '0xF02aD48D7Ae63F17941E78AAF228C1450Db13891',
+      sdkSha256: '6b43c5be3cce4a1f0ac3206f51488731744ba973ebf9d40d2ebcac19340638bf',
+    },
   },
 };
 

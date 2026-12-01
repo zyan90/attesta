@@ -58,7 +58,9 @@ test('safe-send: tampered Bull responses are refused', async () => {
   tamper((r) => (r.steps[1]!.transaction.chainId = 8453));
   tamper((r) => (r.steps[0]!.transaction.to = '0x5555555555555555555555555555555555555555'));
   tamper((r) => (r.steps[1]!.transaction.value = '999999999999999999'));
-  assert.equal(LOCKED.bull.stream, '0xF02aD48D7Ae63F17941E78AAF228C1450Db13891');
+  assert.equal(LOCKED.bull.stream, '0x80ad26c36aAcfC4b846B8B81AA2C7Acc762f9e39');
+  assert.equal(LOCKED.bull.agreement, '0x68EA365B103f98392B1e5Be9f38d4AD47B5178Ed');
+  assert.equal(LOCKED.bull.escrow, '0xb051549B70da74216468BdE2dbCBD0d7d2d5f5F9');
 });
 
 test('fake Bull enforces stream rules: arbiter pauses, only payer cancels, nothing vests while paused', async () => {

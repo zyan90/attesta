@@ -9,9 +9,9 @@ import { createConfig } from 'ponder';
 import { LOCKED } from '../src/config.ts';
 import { BullAgreementsAbi, BullStreamsAbi } from './abis/bull.ts';
 
-// First stream ever created on the pinned Streams contract is id 1 at block 123676710; Attesta only
-// needs streams and bonds it creates itself, which are all later than this.
-const START = Number(process.env.INDEXER_START_BLOCK || 123_600_000);
+// On the pinned (2026-12-01) contracts, agreement id 1 is at block 126918040 and stream id 1 at block
+// 127199397; Attesta only needs streams and bonds it creates itself, which are all later than this.
+const START = Number(process.env.INDEXER_START_BLOCK || 126_900_000);
 const rpc = process.env.PONDER_RPC_URL_4663 || 'https://rpc.mainnet.chain.robinhood.com';
 
 export default createConfig({

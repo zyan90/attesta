@@ -3,7 +3,7 @@
 process.env.TZ = 'UTC';
 import { createHash } from 'node:crypto';
 import { createPublicClient, formatEther, http, type Hex } from 'viem';
-import { privateKeyToAccount } from 'viem/accounts';
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { LOCKED, NETWORK, loadConfig } from '../src/config.ts';
 import { HttpBull, trustPinDrift } from '../src/settlement/bull.ts';
 import { HttpIndexer } from '../src/settlement/indexer.ts';
@@ -176,7 +176,8 @@ if (live.bull) {
     // a dry stream quote proves the API works for this deployment (nothing is sent)
     if (roles.executor && roles.treasury) {
       const bull = new HttpBull(cfg.bullApiBase, cfg.bullPartnerRef);
-      await bull.createStream({ payer: roles.treasury, payee: '0x000000000000000000000000000000000000dEaD', arbiter: roles.executor, amountUsdg: '1', durationSeconds: cfg.intervalSeconds });
+      // Bull refuses the burn address as payee; a throwaway address is fine (nothing is signed or sent)
+      await bull.createStream({ payer: roles.treasury, payee: privateKeyToAccount(generatePrivateKey()).address, arbiter: roles.executor, amountUsdg: '1', durationSeconds: cfg.intervalSeconds });
       add('PASS', 'Bull stream quote + safe-send check', 'POST /api/v1/streams verified against pinned contracts');
     }
   } catch (e) {
