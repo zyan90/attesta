@@ -50,7 +50,13 @@ export interface Runtime {
   tickInFlight(): boolean;
 }
 
-export async function startRuntime(app: App, opts: { port: number; host?: string; tickMs?: number; shutdownCapMs?: number; log?: Log }): Promise<Runtime> {
+/**
+ * Does the API process run the worker loop itself? Only in fake Bull mode, where the simulated chain
+ * lives in this process's memory. In live mode the worker is its own process (npm run start:worker).
+ */
+export const apiRunsWorker = (cfg: Pick<App['cfg'], 'bullMode'>) => cfg.bullMode !== 'http';
+
+export async function startRuntime(app: App, opts: { port: number; host?: string; tickMs?: number; shutdownCapMs?: number; log?: Log; worker?: boolean }): Promise<Runtime> {
   const log = opts.log ?? defaultLog;
   const host = opts.host ?? LISTEN_HOST;
   const cap = opts.shutdownCapMs ?? SHUTDOWN_TICK_CAP_MS;
@@ -64,8 +70,11 @@ export async function startRuntime(app: App, opts: { port: number; host?: string
   });
   const addr = server.address() as AddressInfo;
 
-  // worker loop (src/worker.ts): only on an initialised app, so never with a verifier seat down
-  const worker = startWorker(app, { ...(opts.tickMs ? { tickMs: opts.tickMs } : {}), log });
+  // worker loop (src/worker.ts): only on an initialised app, so never with a verifier seat down. In live
+  // mode the API does not tick (the worker process does), but it still confirms the pauses it sends
+  // itself (heartbeat-down, meter and attestation failures): 15 s deadline, gas bump, Sev-0.
+  const worker = opts.worker === false ? null : startWorker(app, { ...(opts.tickMs ? { tickMs: opts.tickMs } : {}), log });
+  if (!worker) app.confirmer?.start();
 
   let done: Promise<void> | null = null;
   const shutdown = (reason = 'shutdown') =>
@@ -73,13 +82,14 @@ export async function startRuntime(app: App, opts: { port: number; host?: string
       log(`${reason}: refusing new connections, finishing in-flight work`);
       const closed = new Promise<void>((r) => server.close(() => r())); // stops accepting immediately
       server.closeIdleConnections();
-      if (!(await worker.stop(cap))) log(`worker pass still running after ${cap} ms; closing anyway`);
+      if (worker && !(await worker.stop(cap))) log(`worker pass still running after ${cap} ms; closing anyway`);
+      if (!worker) app.confirmer?.stop();
       server.closeAllConnections();
       await closed;
       log(`${reason}: closed`);
     })());
 
-  return { server, port: addr.port, host: addr.address, shutdown, tickInFlight: () => worker.inFlight() };
+  return { server, port: addr.port, host: addr.address, shutdown, tickInFlight: () => worker?.inFlight() ?? false };
 }
 
 export async function main(log: Log = defaultLog) {
@@ -92,7 +102,9 @@ export async function main(log: Log = defaultLog) {
   // Sev-0 is logged as {level:error, sev0:true}, counted (attesta_sev0_total) and sent to Sentry by obs
   const app = createApp({ log: (m, x) => obs.log('info', m, x === undefined ? {} : { detail: x }), obs });
   await app.init();
-  const rt = await startRuntime(app, { port: app.cfg.port, log });
+  const withWorker = apiRunsWorker(app.cfg);
+  const rt = await startRuntime(app, { port: app.cfg.port, log, worker: withWorker });
+  log(withWorker ? 'BULL_MODE=fake: this process also runs the worker (the simulated chain is in memory)' : 'API only: run the worker as its own service (npm run start:worker)');
   log(`attesta listening on ${rt.host}:${rt.port} (chain ${LOCKED.chainId}, bull=${app.cfg.bullMode}, akash=${app.cfg.akash.mode}, x402=${app.cfg.x402.mode}, interval=${app.cfg.intervalSeconds}s, executor=${app.market.d.executor.address})`);
   if (app.cfg.bullMode === 'fake') log('BULL_MODE=fake: payments are simulated in memory. Set BULL_MODE=http for Robinhood Chain.');
   log(`store: ${app.store.kind}${app.store.kind === 'sqlite' ? ` (${app.cfg.dbPath})` : ''}`);

@@ -6,14 +6,15 @@ All times in this document and in the services are UTC.
 
 | Service | Start command | Public domain | Notes |
 |---|---|---|---|
-| `attesta` (API + worker) | `node src/main.ts` | yes, behind Cloudflare | refuses to start in live mode unless all three verifier seats are healthy |
+| `attesta` (API) | `node src/main.ts` | yes, behind Cloudflare | serves HTTP, never ticks in live mode; refuses to start unless all three verifier seats are healthy |
+| `attesta-worker` | `node src/worker-main.ts` | **no** (opens no port) | config file `railway.worker.toml` (no HTTP healthcheck); BULL_MODE=http only; same variables as the API. Run 1-2 replicas: only the holder of the leader lease ticks, a standby takes over within 30 s |
 | `verifier-0` (Attesta seat) | `node daemons/verifier.ts` | **no** | `VERIFIER_SEAT=0`, the disclosed Attesta seat |
 | `verifier-1` | `node daemons/verifier.ts` | **no** | `VERIFIER_SEAT=1`, independent seat |
 | `verifier-2` | `node daemons/verifier.ts` | **no** | `VERIFIER_SEAT=2`, independent seat |
 | `attesta-indexer` | not containerised yet | **no** | Ponder (`indexer/`); needs the repo root (it imports `LOCKED`) and a dedicated RPC (`PONDER_RPC_URL_4663`). Deployment is a pending step. |
 | Postgres | Railway plugin | no | `DATABASE_URL` for the API and the indexer |
 
-The API and the three verifier seats build from the same repository and Dockerfile; only the start command and variables differ.
+The API, the worker and the three verifier seats build from the same repository and Dockerfile; only the start command and variables differ.
 Give the verifier and indexer services **no public domain**: they are reached over Railway's private network
 (`http://<service>.railway.internal:<port>`).
 

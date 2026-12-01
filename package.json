@@ -9,6 +9,7 @@
   },
   "scripts": {
     "start": "node src/main.ts",
+    "start:worker": "node src/worker-main.ts",
     "demo": "node scripts/demo.ts",
     "e2e": "node scripts/e2e-local.ts",
     "akash:check": "node scripts/akash-check.ts",

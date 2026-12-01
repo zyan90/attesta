@@ -1,4 +1,5 @@
-# Attesta API: one Node process (REST + MCP + x402 + worker loop). Node 24 runs the TypeScript
+# Attesta API (REST + MCP + x402). In live mode the worker is a separate service from this same image
+# (start command: node src/worker-main.ts, config: railway.worker.toml). Node 24 runs the TypeScript
 # sources directly (type stripping), so there is no build step. Storage is Postgres (DATABASE_URL);
 # the SQLite file below is the deprecated volume path, kept only until it is migrated.
 FROM node:24.22.2-bookworm-slim

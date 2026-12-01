@@ -1,0 +1,13 @@
+# Railway config for the worker service (Settings > Config-as-code > railway.worker.toml).
+# The worker opens no port, so it has no HTTP healthcheck; Railway restarts it if the process exits.
+# Variables are the same as the API's (set in Railway, never here). BULL_MODE=http only.
+
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+startCommand = "node src/worker-main.ts"
+restartPolicyType = "ALWAYS"
+# longer than the worker's 10 s cap for finishing an in-flight pass
+drainingSeconds = 20

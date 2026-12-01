@@ -213,8 +213,8 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
       if (panel instanceof RemotePanel) await panel.connect();
       if (cfg.bullMode === 'http' || cfg.x402.mode === 'http') {
         await checkClock(cfg.rpcUrl, clock);
-        // re-send executor transactions a crash left unmined; fill reserved-but-unsigned nonces
-        if (executor instanceof ChainExecutor) await executor.recover((m) => market.log(m));
+        // executor recovery (re-send unmined transactions, fill reserved-but-unsigned nonces) runs in the
+        // leader worker only (src/worker.ts), never here: the API may sign pauses while the worker runs
         // the treasury receives every fee: refuse to serve if it is listed or cannot be screened
         if (await screenWallet(sanctions, cfg.treasuryAddress, true)) throw new Error('TREASURY_ADDRESS failed sanctions screening, or the screener (SANCTIONS_YENTE_URL) is unreachable');
       }
