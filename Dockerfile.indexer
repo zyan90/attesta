@@ -1,0 +1,29 @@
+# Attesta stream indexer (Ponder, indexer/). It imports LOCKED from ../src/config.ts, so the image holds
+# the repository's src/ and its production dependencies next to the indexer's own.
+# Railway: its own service, config file railway.indexer.toml, NO public domain (private network only).
+FROM node:24.22.2-bookworm-slim
+
+ENV NODE_ENV=production \
+    TZ=UTC \
+    PORT=42069
+
+WORKDIR /app
+
+# root production dependencies (src/config.ts and what it imports: viem, ...)
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund
+
+# the indexer's own dependencies (ponder, hono)
+COPY indexer/package.json indexer/package-lock.json ./indexer/
+RUN npm ci --prefix indexer --omit=dev --no-audit --no-fund && npm cache clean --force
+
+COPY src ./src
+COPY indexer ./indexer
+
+# Ponder writes its build cache to indexer/.ponder
+RUN chown -R node:node /app/indexer
+USER node
+WORKDIR /app/indexer
+EXPOSE 42069
+# "::" so Railway's private (IPv6) network reaches it; schema from DATABASE_SCHEMA (Ponder owns it)
+CMD ["sh", "-c", "exec node node_modules/ponder/dist/esm/bin/ponder.js start --hostname :: --port \"${PORT:-42069}\" --schema \"${DATABASE_SCHEMA:?DATABASE_SCHEMA is required}\""]

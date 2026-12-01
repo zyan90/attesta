@@ -11,7 +11,7 @@ All times in this document and in the services are UTC.
 | `verifier-0` (Attesta seat) | `node daemons/verifier.ts` | **no** | `VERIFIER_SEAT=0`, the disclosed Attesta seat |
 | `verifier-1` | `node daemons/verifier.ts` | **no** | `VERIFIER_SEAT=1`, independent seat |
 | `verifier-2` | `node daemons/verifier.ts` | **no** | `VERIFIER_SEAT=2`, independent seat |
-| `attesta-indexer` | not containerised yet | **no** | Ponder (`indexer/`); needs the repo root (it imports `LOCKED`) and a dedicated RPC (`PONDER_RPC_URL_4663`). Deployment is a pending step. |
+| `attesta-indexer` | `Dockerfile.indexer` (config file `railway.indexer.toml`) | **no** | Ponder (`indexer/`); variables in `indexer/.env.example` (`PONDER_RPC_URL_4663` = a dedicated RPC, `DATABASE_URL`, `DATABASE_SCHEMA`). Set `INDEXER_URL=http://attesta-indexer.railway.internal:42069` on the API and the worker. `/ready` is 503 until the backfill is done; funding answers 503 `indexer_lagging` until then |
 | Postgres | Railway plugin | no | `DATABASE_URL` for the API and the indexer |
 
 The API, the worker and the three verifier seats build from the same repository and Dockerfile; only the start command and variables differ.

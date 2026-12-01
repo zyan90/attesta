@@ -1,0 +1,15 @@
+# Railway config for the indexer service (Settings > Config-as-code > railway.indexer.toml).
+# Give this service NO public domain: the API reaches it at http://<service>.railway.internal:42069
+# (set INDEXER_URL on the API and the worker). Variables (names in indexer/.env.example) are set in Railway.
+
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile.indexer"
+
+[deploy]
+# /health answers once the process is up; the initial backfill can take a while, and the API refuses
+# funding with 503 indexer_lagging until the index has caught up (INDEXER_MAX_LAG_SECONDS)
+healthcheckPath = "/health"
+healthcheckTimeout = 300
+restartPolicyType = "ALWAYS"
+drainingSeconds = 20

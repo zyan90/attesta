@@ -1,7 +1,7 @@
 # keep the image small and secret-free
 .git
 .github
-node_modules
+**/node_modules
 .env
 .env.*
 !.env.example
@@ -20,4 +20,7 @@ daemons
 !daemons/verifier.ts
 README.md
 Dockerfile
+Dockerfile.indexer
 .dockerignore
+# indexer build cache and generated files are rebuilt in the image
+indexer/.ponder
