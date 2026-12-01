@@ -40,7 +40,7 @@ test('preflight on a local testnet run: Bull pins skipped (no testnet Bull), the
     cwd: root,
     encoding: 'utf8',
     timeout: 120_000,
-    env: { ...process.env, CHAIN_NETWORK: 'robinhood-testnet', USDG_ADDRESS: '0x' + '12'.repeat(20), BULL_MODE: 'fake', X402_MODE: 'off', TESTNET_LOCAL_UNTRUSTED_EDGE: 'true', ROBINHOOD_RPC_URL: 'http://127.0.0.1:9', BULL_API_BASE: 'http://127.0.0.1:9', DATABASE_URL: '', INDEXER_URL: '' },
+    env: { ...process.env, CHAIN_NETWORK: 'robinhood-testnet', USDG_ADDRESS: '0x' + '12'.repeat(20), BULL_MODE: 'fake', X402_MODE: 'off', TESTNET_LOCAL_UNTRUSTED_EDGE: 'true', ROBINHOOD_RPC_URL: 'http://127.0.0.1:9', BULL_API_BASE: 'http://127.0.0.1:9', SANCTIONS_LIST_URL: 'http://127.0.0.1:9/SDN.CSV', DATABASE_URL: '', INDEXER_URL: '' },
   });
   const out = `${r.stdout}${r.stderr}`;
   assert.match(out, /SKIP\s+Bull contract pins\s+Bull has no robinhood-testnet deployment/);

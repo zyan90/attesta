@@ -139,7 +139,7 @@ test('a pin mismatch fails preflight', async () => {
   });
   try {
     const out = await new Promise<{ code: number | null; text: string }>((ok) => {
-      const child = spawn(process.execPath, ['scripts/preflight.ts'], { cwd: root, env: { ...process.env, BULL_API_BASE: p.url, ROBINHOOD_RPC_URL: p.url, BULL_MODE: 'fake', DATABASE_URL: '', INDEXER_URL: '' } });
+      const child = spawn(process.execPath, ['scripts/preflight.ts'], { cwd: root, env: { ...process.env, BULL_API_BASE: p.url, ROBINHOOD_RPC_URL: p.url, SANCTIONS_LIST_URL: 'http://127.0.0.1:9/SDN.CSV', BULL_MODE: 'fake', DATABASE_URL: '', INDEXER_URL: '' } });
       let text = '';
       child.stdout.on('data', (d) => (text += d));
       child.stderr.on('data', (d) => (text += d));
