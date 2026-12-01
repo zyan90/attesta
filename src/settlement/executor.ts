@@ -11,7 +11,7 @@ import { createPublicClient, defineChain, http, keccak256, type Hex } from 'viem
 import { LOCKED } from '../config.ts';
 import type { Store } from '../lib/store.ts';
 import { sameAddr, systemClock, type Clock } from '../lib/util.ts';
-import type { BullClient, BullTx } from './bull.ts';
+import { streamCalldata, type BullClient, type BullTx } from './bull.ts';
 import type { FakeBull } from './fakeBull.ts';
 import { Confirmer, type Fees, type Receipt, type Tracked, type TxOutcome } from './confirmer.ts';
 import { NonceLedger } from './nonces.ts';
@@ -153,6 +153,10 @@ export class ChainExecutor implements Executor {
     if (!tx) return null;
     if (!sameAddr(tx.to, LOCKED.bull.stream)) throw new Error(`refusing ${pick}: target is not the pinned Streams contract`);
     if (BigInt(tx.value ?? 0) !== 0n) throw new Error(`refusing ${pick}: carries ETH`);
+    // the exact arbiter call for THIS stream: pause(id) / resume(id), nothing else Bull's API might hand us
+    const fn = pick === 'pauseTransaction' ? 'pause' : 'resume';
+    const want = streamCalldata(fn === 'pause' ? LOCKED.bull.pauseSelector : LOCKED.bull.resumeSelector, id);
+    if (String(tx.data).toLowerCase() !== want) throw new Error(`refusing ${pick}: calldata is not ${fn}(${id}) on the Streams contract`);
     return { tx, signer };
   }
 

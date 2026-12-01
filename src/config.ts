@@ -48,6 +48,11 @@ export const LOCKED = {
     stream: '0x80ad26c36aAcfC4b846B8B81AA2C7Acc762f9e39',
     createStreamSelector: '0x7257808e',
     approveSelector: '0x095ea7b3',
+    // Arbiter calls on the Streams contract, each taking one uint256 stream id (calldata = selector + 1 word).
+    // Proven 2026-12-01 UTC: keccak256 of the signature is a PUSH4 in the pinned Streams bytecode, and the same
+    // method gives cancel(uint256) = 0x40e58ee5, exactly the selector of Bull's live cancelTransaction.
+    pauseSelector: '0x136439dd', // pause(uint256)
+    resumeSelector: '0x414000b5', // resume(uint256)
     // SDK repinned twice on 2026-12-01 (UTC), both times for bridging code Attesta does not use (Relay's
     // native-ETH targets, then Solana as a bridge destination); streams, createStream and approve unchanged.
     sdkSha256: 'b1236b05cfc7919918fca06ec6826481b11e83215a00c004154a67ec415dd5c3',

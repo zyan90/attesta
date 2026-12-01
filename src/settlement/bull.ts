@@ -139,6 +139,12 @@ export function trustPinDrift(trust: any): { drift: { contract: 'escrow' | 'agre
   return { drift, sdkMatches: trust?.sdk?.sha256 === LOCKED.bull.sdkSha256, chainListed: !!rh };
 }
 
+/** Exact calldata of an arbiter call on the Streams contract: selector + the stream id as one uint256 word. */
+export function streamCalldata(selector: string, streamId: string): string {
+  if (!/^\d{1,77}$/.test(streamId)) throw new Error(`stream id ${String(streamId).slice(0, 40)} is not a uint256`);
+  return (selector + BigInt(streamId).toString(16).padStart(64, '0')).toLowerCase();
+}
+
 export function verifyFundedStream(s: BullStream, expect: { payer: string; payee: string; arbiter: string; amountUsdg: string; durationSeconds: number }): string | null {
   if (s.status === 'cancelled') return 'stream is cancelled';
   if (!sameAddr(s.payer, expect.payer)) return 'payer mismatch';

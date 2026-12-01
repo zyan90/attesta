@@ -7,6 +7,7 @@ import { keccak256, type Hex } from 'viem';
 import { FakeRpc, type Sent } from './fakeRpc.ts';
 import { world, launch, type World } from './helpers.ts';
 import { LOCKED } from '../src/config.ts';
+import { streamCalldata } from '../src/settlement/bull.ts';
 import { ChainExecutor } from '../src/settlement/executor.ts';
 import { NonceLedger } from '../src/settlement/nonces.ts';
 import { bumped } from '../src/settlement/confirmer.ts';
@@ -30,7 +31,7 @@ async function streamingJob(mineAfterMs: (s: Sent, copy: number) => number | nul
     ...w.bull,
     getStream: async (id: string) => {
       const s = await w.bull.getStream(id);
-      return { ...s, pauseTransaction: s.pauseTransaction && { ...s.pauseTransaction, data: '0x8456cb59' } };
+      return { ...s, pauseTransaction: s.pauseTransaction && { ...s.pauseTransaction, data: streamCalldata(LOCKED.bull.pauseSelector, id) } };
     },
   } as any;
   let exec!: ChainExecutor;
@@ -180,11 +181,16 @@ test('recovery re-broadcasts recorded transactions and fills reserved-but-unsign
 test('safe-send is kept: wrong target, ETH value or a foreign arbiter is refused', async () => {
   const store = memoryStore();
   const rpc = new FakeRpc(Date.now, () => 0);
-  const base = { id: '1', arbiter: EXEC, pauseTransaction: { to: LOCKED.bull.stream, data: '0x8456cb59', value: '0' } };
+  const base = { id: '1', arbiter: EXEC, pauseTransaction: { to: LOCKED.bull.stream, data: streamCalldata(LOCKED.bull.pauseSelector, '1'), value: '0' } };
   const mk = (s: any) => new ChainExecutor({ current: new EnvHexSigner(EXEC_KEY) }, { getStream: async () => s } as any, store, { rpc });
   await assert.rejects(mk({ ...base, pauseTransaction: { ...base.pauseTransaction, to: '0x000000000000000000000000000000000000dEaD' } }).pause('1'), /not the pinned Streams contract/);
   await assert.rejects(mk({ ...base, pauseTransaction: { ...base.pauseTransaction, value: '1' } }).pause('1'), /carries ETH/);
   await assert.rejects(mk({ ...base, arbiter: '0x000000000000000000000000000000000000dEaD' }).pause('1'), /not the arbiter/);
+  // only pause(<this id>): another function (e.g. resume, withdraw, cancel) or another stream id is refused
+  await assert.rejects(mk({ ...base, pauseTransaction: { ...base.pauseTransaction, data: streamCalldata(LOCKED.bull.resumeSelector, '1') } }).pause('1'), /calldata is not pause\(1\)/);
+  await assert.rejects(mk({ ...base, pauseTransaction: { ...base.pauseTransaction, data: streamCalldata('0x2e1a7d4d', '1') } }).pause('1'), /calldata is not pause\(1\)/);
+  await assert.rejects(mk({ ...base, pauseTransaction: { ...base.pauseTransaction, data: streamCalldata(LOCKED.bull.pauseSelector, '2') } }).pause('1'), /calldata is not pause\(1\)/);
+  await assert.rejects(mk({ ...base, pauseTransaction: { ...base.pauseTransaction, data: streamCalldata(LOCKED.bull.pauseSelector, '1') + '00' } }).pause('1'), /calldata is not pause\(1\)/);
   assert.equal(rpc.sent.length, 0, 'nothing was signed or sent');
   assert.match(await mk(base).pause('1'), /^0x[0-9a-f]{64}$/);
 });

@@ -8,6 +8,7 @@ import { createApp } from '../src/app.ts';
 import { Observability, scrub } from '../src/lib/observability.ts';
 import { SqliteStore, memoryStore } from '../src/lib/store.ts';
 import { LOCKED } from '../src/config.ts';
+import { streamCalldata } from '../src/settlement/bull.ts';
 import { ChainExecutor } from '../src/settlement/executor.ts';
 import { EnvHexSigner } from '../src/settlement/signerPort.ts';
 import { signerFromKey } from '../src/trust/signing.ts';
@@ -26,7 +27,7 @@ test('a pause that is not mined in 15 s reaches the alert hook, the Sev-0 metric
     const { job } = await launch(w);
     await w.fund(job.id, job);
     await prov.attestJob(job.id);
-    const bull = { ...w.bull, getStream: async (id: string) => { const s = await w.bull.getStream(id); return { ...s, pauseTransaction: s.pauseTransaction && { ...s.pauseTransaction, data: '0x8456cb59' } }; } } as any;
+    const bull = { ...w.bull, getStream: async (id: string) => { const s = await w.bull.getStream(id); return { ...s, pauseTransaction: s.pauseTransaction && { ...s.pauseTransaction, data: streamCalldata(LOCKED.bull.pauseSelector, id) } }; } } as any;
     const ex = new ChainExecutor({ current: new EnvHexSigner(EXEC_KEY) }, bull, w.app.market.d.store, { rpc: new FakeRpc(() => w.clock.now(), () => null), clock: w.clock });
     w.app.market.bindExecutor(ex);
     w.app.market.d.obs = obs;

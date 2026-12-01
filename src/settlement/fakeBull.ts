@@ -108,9 +108,9 @@ export class FakeBull implements BullClient {
       start: s.start,
       end: s.start + s.duration,
       pausedAt: s.pausedAt,
-      cancelTransaction: tx('0xcancel00'),
-      pauseTransaction: s.pausedAt === null ? tx('0xpause000') : null,
-      resumeTransaction: s.pausedAt !== null ? tx('0xresume00') : null,
+      cancelTransaction: tx('0x40e58ee5'), // cancel(uint256)
+      pauseTransaction: s.pausedAt === null ? tx(LOCKED.bull.pauseSelector) : null,
+      resumeTransaction: s.pausedAt !== null ? tx(LOCKED.bull.resumeSelector) : null,
     };
   }
 

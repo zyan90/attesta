@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { inspect } from 'node:util';
 import { createApp } from '../src/app.ts';
 import { LOCKED, loadConfig } from '../src/config.ts';
+import { streamCalldata } from '../src/settlement/bull.ts';
 import { memoryStore } from '../src/lib/store.ts';
 import { ChainExecutor } from '../src/settlement/executor.ts';
 import { EnvHexSigner, KmsSigner, TurnkeySigner, parseSignerSpec, restrictSigner, type RemoteSigner, type TxRequest } from '../src/settlement/signerPort.ts';
@@ -35,8 +36,9 @@ class MockSigner implements RemoteSigner {
   }
 }
 
-const PAUSE = { to: LOCKED.bull.stream, data: '0x8456cb59', value: '0' };
-const stubBull = (arbiter: string, pauseTransaction: unknown = PAUSE) => ({ getStream: async (id: string) => ({ id, arbiter, pauseTransaction, resumeTransaction: null }) }) as any;
+const pauseFor = (id: string) => ({ to: LOCKED.bull.stream, data: streamCalldata(LOCKED.bull.pauseSelector, id), value: '0' });
+const PAUSE = pauseFor('1');
+const stubBull = (arbiter: string, pauseTransaction?: unknown) => ({ getStream: async (id: string) => ({ id, arbiter, pauseTransaction: pauseTransaction ?? pauseFor(id), resumeTransaction: null }) }) as any;
 
 test('a mock signer signs the pause to the pinned Streams contract, value 0, chain 4663', async () => {
   const signer = new MockSigner(NEW_KEY);
@@ -49,7 +51,7 @@ test('a mock signer signs the pause to the pinned Streams contract, value 0, cha
   assert.equal(c.to.toLowerCase(), LOCKED.bull.stream.toLowerCase());
   assert.equal(c.value, 0n);
   assert.equal(c.chainId, LOCKED.chainId);
-  assert.equal(c.data, '0x8456cb59');
+  assert.equal(c.data, streamCalldata(LOCKED.bull.pauseSelector, '7'), 'exactly pause(7)');
   assert.equal(rpc.sent[0]!.from.toLowerCase(), signer.address.toLowerCase(), 'broadcast from the signer address');
 });
 
@@ -151,7 +153,7 @@ test('rotation: streams naming the old executor as arbiter are still paused (by 
       ...w.bull,
       getStream: async (id: string) => {
         const s = await w.bull.getStream(id);
-        return { ...s, pauseTransaction: s.pauseTransaction && { ...s.pauseTransaction, data: '0x8456cb59' } };
+        return { ...s, pauseTransaction: s.pauseTransaction && { ...s.pauseTransaction, data: streamCalldata(LOCKED.bull.pauseSelector, id) } };
       },
     } as any;
     const oldSigner = new MockSigner(OLD_KEY);
