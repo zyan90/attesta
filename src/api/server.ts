@@ -15,11 +15,12 @@ import { toRaw } from '../lib/money.ts';
 import { isAddress, utcMs } from '../lib/util.ts';
 import { LOCKED } from '../config.ts';
 import { publicConfig } from './publicConfig.ts';
+import { ROUTE_SCHEMAS, check, type RouteSchema } from './schemas.ts';
 
 interface Ctx {
   req: IncomingMessage;
   params: Record<string, string>;
-  query: URLSearchParams;
+  query: any;
   body: any;
   caller: () => Caller;
 }
@@ -32,6 +33,8 @@ interface Route {
   idem: boolean;
   status: number;
   limited: boolean;
+  schema: RouteSchema;
+  name: string;
 }
 
 /**
@@ -96,10 +99,11 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
   const add = (method: string, path: string, h: Handler, opts: { idem?: boolean; status?: number; limited?: boolean } = {}) => {
     const keys: string[] = [];
     const re = new RegExp('^' + path.replace(/:(\w+)/g, (_, k) => (keys.push(k), '([^/]+)')) + '$');
-    routes.push({ method, re, keys, h, idem: !!opts.idem, status: opts.status ?? 200, limited: !!opts.limited });
+    const name = `${method} ${path}`;
+    const schema = ROUTE_SCHEMAS[name];
+    if (!schema) throw new Error(`no request schema for ${name} (src/api/schemas.ts)`);
+    routes.push({ method, re, keys, h, idem: !!opts.idem, status: opts.status ?? 200, limited: !!opts.limited, schema, name });
   };
-  const n = (v: string | null) => (v === null ? undefined : Number(v));
-  const s = (v: string | null) => (v === null ? undefined : v);
 
   // ---------------------------------------------------------------- public
   // unauthenticated liveness for Railway's healthcheck: never include keys, wallet addresses or secrets
@@ -118,9 +122,7 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
   // public chain and product parameters (pins, cap, fees) so clients never hand-copy contract addresses
   add('GET', '/v1/config', () => publicConfig(m.d.cfg), { limited: true });
   add('GET', '/v1/skus', () => ({ skus: m.skus() }));
-  add('GET', '/v1/offers', ({ query: q }) => ({
-    offers: m.offers({ sku: s(q.get('sku')) as any, gpus: n(q.get('gpus')), region: s(q.get('region')), trust_class: s(q.get('trust_class')) as any, max_usd_per_hour: s(q.get('max_usd_per_hour')), limit: n(q.get('limit')) } as any),
-  }), { limited: true });
+  add('GET', '/v1/offers', ({ query: q }) => ({ offers: m.offers(q) }), { limited: true });
   add('POST', '/v1/quotes', ({ body }) => m.quoteView(m.createQuote(body)), { status: 201, limited: true });
   add('GET', '/v1/providers/:id', ({ params }) => m.getProvider(params.id!));
   add('GET', '/v1/receipts/:id', ({ params }) => m.receipt(params.id!));
@@ -241,6 +243,11 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
       if (route.limited && !limiter.allow(clientIp(req, m.d.cfg.trustedEdge, m.d.cfg.edgeClientIpHeader))) {
         return send(429, { error: { code: 'rate_limited', message: `free requests are limited to ${m.d.cfg.freeRequestsPerMinute}/minute${x402 ? '; POST /x402/v1/quotes is pay-per-call and unlimited' : ''}` } });
       }
+      const input = {
+        params: check(route.schema.params, params, 'params', route.schema.code) as Record<string, string>,
+        query: check(route.schema.query, Object.fromEntries(url.searchParams), 'query', route.schema.code),
+        body: route.method === 'GET' ? undefined : check(route.schema.body, body ?? {}, 'body', route.schema.code),
+      };
       const caller = () => ({ key: m.authenticate(bearer(req)), country: requestCountry(req, m.d.cfg.trustedEdge, m.d.cfg.edgeClientIpHeader) });
       let idemKey: string | null = null;
       if (route.idem) {
@@ -261,7 +268,7 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
       }
       let out: unknown;
       try {
-        out = await route.h({ req, params, query: url.searchParams, body, caller });
+        out = await route.h({ req, params: input.params, query: input.query, body: input.body, caller });
       } catch (e) {
         if (idemKey) m.d.store.delete('idempotency', idemKey); // failed: the same key may be retried
         throw e;
