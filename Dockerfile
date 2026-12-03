@@ -16,6 +16,9 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 
 COPY src ./src
+# numbered Postgres migrations, applied by the store on boot (and by `npm run migrate`)
+COPY migrations ./migrations
+COPY scripts/migrate.ts ./scripts/migrate.ts
 # lets `railway run npm run preflight` check the live configuration from inside the service
 COPY scripts/preflight.ts ./scripts/preflight.ts
 # one-shot copy of the deprecated SQLite volume into Postgres (run inside the service: railway ssh)

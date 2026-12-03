@@ -185,6 +185,34 @@ railway ssh -- node scripts/migrate-sqlite.ts --from /app/data/attesta.db
 
 then detach the volume.
 
+### Schema bootstrap and migrations
+
+The schema lives in numbered SQL files in `migrations/` (`0001_initial.sql`, `0002_...`). Nobody runs SQL
+by hand on Railway:
+
+1. **First boot on an empty database.** When the API or the worker opens `DATABASE_URL`, the store creates
+   a `schema_migrations` table and applies every file in order, each in its own transaction, recording
+   its version, name and a sha256 of its text. `0001_initial.sql` creates `docs` (the document store),
+   `audit` (the append-only audit log) and `rate_hits` (rate-limit counters), all in the `public` schema.
+2. **Databases created before migrations existed.** `0001` uses `CREATE ... IF NOT EXISTS`, so on a
+   database the old store already created it only records itself; no data is touched.
+3. **Later deploys.** Pending files apply on boot. The API and the worker may start together: a
+   Postgres advisory lock makes one of them run each file and the other wait, then skip it.
+4. **Safety checks.** Boot fails if a file that was already applied has been edited (checksum mismatch;
+   add a new numbered file instead) or if the database is at a newer migration than the build (an old
+   build was redeployed over a newer schema; deploy the newer build).
+
+To look or apply ahead of a deploy from your machine or inside the service:
+
+```
+railway run npm run migrate -- --status   # applied and pending files, changes nothing
+railway run npm run migrate               # apply pending files
+```
+
+The indexer (`attesta-indexer`) manages its own tables in `DATABASE_SCHEMA` (`attesta_indexer`); these
+migrations never touch that schema. SQLite (local runs and tests without `TEST_DATABASE_URL`) still
+creates its tables in code.
+
 ## Before going live
 
 Run `npm run preflight` with the production variables (for example `railway run npm run preflight`, or

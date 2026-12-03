@@ -6,9 +6,11 @@
 // connection per store: statements run strictly in order, so tx() works exactly as with SQLite.
 // Cross-instance job locks use session-level advisory locks (pg_try_advisory_lock).
 //
-// Tables: docs(coll, id, body, updated) and audit(seq, at, actor, action, subject, payload).
+// Tables: docs(coll, id, body, updated), audit(seq, at, actor, action, subject, payload) and rate_hits,
+// created by the numbered SQL files in migrations/ (src/lib/migrations.ts) when the store opens.
 import { MessageChannel, Worker, isMainThread, receiveMessageOnPort, workerData, type MessagePort } from 'node:worker_threads';
 import type { AuditRow, Store } from './store.ts';
+import { migrate } from './migrations.ts';
 
 const CALL_TIMEOUT_MS = 30_000;
 const SCHEMA_RE = /^[a-z_][a-z0-9_]{0,62}$/;
@@ -179,16 +181,8 @@ async function runWorker() {
         }
         await q(`CREATE SCHEMA IF NOT EXISTS "${schema}"`);
         await q(`SET search_path TO "${schema}"`);
-        await q(`CREATE TABLE IF NOT EXISTS docs (
-          coll TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, updated BIGINT NOT NULL,
-          PRIMARY KEY (coll, id))`);
-        await q('CREATE INDEX IF NOT EXISTS docs_updated_idx ON docs (updated)');
-        await q('CREATE INDEX IF NOT EXISTS docs_coll_updated_idx ON docs (coll, updated DESC)');
-        await q(`CREATE TABLE IF NOT EXISTS audit (
-          seq BIGSERIAL PRIMARY KEY, at BIGINT NOT NULL, actor TEXT NOT NULL,
-          action TEXT NOT NULL, subject TEXT, payload TEXT)`);
-        await q('CREATE INDEX IF NOT EXISTS audit_action_idx ON audit (action)');
-        await q('CREATE TABLE IF NOT EXISTS rate_hits (key TEXT NOT NULL, win BIGINT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (key, win))');
+        // tables come from migrations/NNNN_*.sql (applied once each, recorded in schema_migrations)
+        await migrate(q);
         return null;
       case 'get': {
         const r = await q('SELECT body FROM docs WHERE coll = $1 AND id = $2', [m.coll, m.id]);
