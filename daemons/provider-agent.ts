@@ -5,8 +5,14 @@
 //   ATTESTA_URL=https://...  PROVIDER_API_KEY=atk_...  AGENT_PRIVATE_KEY=0x...  NODE_ID=node-1 \
 //   GPU_UUIDS=GPU-aaa,GPU-bbb  MEASUREMENT=sha256:...  SKU=H100  [SIMULATE=1]  node daemons/provider-agent.ts
 //
+// GPU_EVIDENCE_CMD (optional, needed for bonded+attested at 3%): a command that collects NVIDIA GPU evidence
+// for the nonce in ATTESTA_NONCE and prints it as base64 (for example around NVIDIA's nv-attestation-sdk).
+// The agent attaches it to every attestation; Attesta verifies it with NVIDIA (NRAS). Without it the node
+// attests without hardware evidence and the provider stays bonded (5%).
+//
 // Workload execution (docker run of the job image) is the operator's runtime hook: set
 // RUN_HOOK to a script that receives JOB_ID / IMAGE / COMMAND in env.
+import { collectGpuEvidence, newGpuNonce } from '../src/trust/gpuEvidence.ts';
 process.env.TZ = 'UTC'; // all times are UTC
 import { spawn } from 'node:child_process';
 import { createClient } from '../src/sdk/client.ts';
@@ -22,6 +28,9 @@ const uuids = need('GPU_UUIDS').split(',');
 const measurement = need('MEASUREMENT');
 const sku = env.SKU ?? 'H100';
 const simulate = env.SIMULATE === '1';
+const evidenceCmd = env.GPU_EVIDENCE_CMD ?? '';
+/** NVIDIA evidence for this nonce when GPU_EVIDENCE_CMD is set (hardware attestation), else none. */
+const withEvidence = async (nonce: string) => (evidenceCmd ? { evidence: await collectGpuEvidence(evidenceCmd, nonce, { gpus: uuids.length }) } : {});
 const nowS = () => Math.floor(Date.now() / 1000);
 
 const samples = new Map<string, GpuSample[]>(); // job -> samples this interval
@@ -34,7 +43,9 @@ async function telemetry() {
 
 async function loop() {
   if (nowS() - lastNodeAttest > 1800) {
-    const { report, signature } = await signedReport(signer, { node_id: nodeId, platform: 'gpu', gpu_uuids: uuids, measurement, nonce: `node:${nowS()}` }, nowS());
+    // with GPU evidence the nonce must be 32-byte hex (NVIDIA's format); NRAS tokens are short-lived, so they stay fresh
+    const nonce = evidenceCmd ? newGpuNonce() : `node:${nowS()}`;
+    const { report, signature } = await signedReport(signer, { node_id: nodeId, platform: 'gpu', gpu_uuids: uuids, measurement, nonce, ...(await withEvidence(nonce)) }, nowS());
     const r = await client.providers.attestNode(report, signature);
     console.log('node attestation', r);
     lastNodeAttest = nowS();
@@ -50,7 +61,7 @@ async function loop() {
       }
     }
     if (a.state === 'provisioning' && !a.attested) {
-      const { report, signature } = await signedReport(signer, { node_id: nodeId, platform: 'gpu', gpu_uuids: uuids, measurement, nonce: a.attestation_nonce }, nowS());
+      const { report, signature } = await signedReport(signer, { node_id: nodeId, platform: 'gpu', gpu_uuids: uuids, measurement, nonce: a.attestation_nonce, ...(await withEvidence(a.attestation_nonce)) }, nowS());
       const r: any = await client.providers.attestJob(a.job_id, report, signature);
       console.log(`job ${a.job_id} attested -> ${r.state}`);
     }

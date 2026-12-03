@@ -107,6 +107,11 @@ nonce and every GPU passes. Set it on `attesta`, `attesta-worker` and every veri
 | `NRAS_GPU_URL` | optional; default `https://nras.attestation.nvidia.com/v3/attest/gpu` |
 | `NVIDIA_ATTESTATION_SERVICE_KEY` 🔒 | optional; an NVIDIA attestation service key, sent as a bearer token |
 
+On the provider side, each node's agent (`daemons/provider-agent.ts`) needs `GPU_EVIDENCE_CMD`: a command that
+collects NVIDIA GPU evidence for the nonce in `ATTESTA_NONCE` (for example a short script around NVIDIA's
+`nv-attestation-sdk`) and prints it as base64. The agent attaches it to every node and job attestation.
+Without it the node attests without hardware evidence and the provider stays `bonded` (5%).
+
 Provider side: the GPU host collects evidence with NVIDIA's attestation SDK or `nvattest` for the nonce
 Attesta hands out (`attestation_nonce` in the heartbeat, 64 hex characters), and sends it base64-encoded as
 the report's `evidence`: the SDK's `get_evidence()` list (`[{ evidence, certificate, arch }]`) or
