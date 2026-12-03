@@ -53,10 +53,11 @@ export const LOCKED = {
     // method gives cancel(uint256) = 0x40e58ee5, exactly the selector of Bull's live cancelTransaction.
     pauseSelector: '0x136439dd', // pause(uint256)
     resumeSelector: '0x414000b5', // resume(uint256)
-    // SDK repinned three times on 2026-12-01 (UTC), each time for code Attesta does not use (Relay's
-    // native-ETH targets; Solana as a bridge destination; NEAR as a bridge destination plus multi-wallet
-    // agent links). Streams, createStream, approve, cancel/pause and the stream events are unchanged.
-    sdkSha256: '43805323e49e48b9bb88de135ddef1ba63001ea5f47b4900ec46888e592eb82f',
+    // SDK repinned for code Attesta does not use: 2026-12-01 (UTC) three times (Relay's native-ETH targets;
+    // Solana and NEAR as bridge destinations; multi-wallet agent links), 2026-12-03 (settle machine: a chain
+    // policy check on bridge plans, and an agreement lock release). Streams, createStream, approve,
+    // cancel/pause and the stream events are unchanged.
+    sdkSha256: 'ece26823d5d76e2f85c4f53cb1754900e231d550010d9e0a80cfab46e95b488a',
     /** Superseded pins (2026-11-30 .. 2026-12-01). Not used for new streams; kept for audit. */
     previous: {
       escrow: '0xd961cA37e339E14e0D3478383a252E218fe7aa4a',
