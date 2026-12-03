@@ -40,7 +40,8 @@ def test_catalog_and_typed_models(server):
     offers = c.offers.search(sku="H100")
     assert offers and isinstance(offers[0], models.Offer)
     q = c.quotes.create(sku="H100", gpus=1, trust_class="bonded_attested", hours=6)
-    assert isinstance(q, models.Quote) and q.line_items.attestaFeeBps == 300
+    # this provider's attestation is self-reported (no NVIDIA evidence): bonded, so the take is 5%
+    assert isinstance(q, models.Quote) and q.line_items.attestaFeeBps == 500
 
 
 def test_full_rental_flow(server):

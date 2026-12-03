@@ -9,6 +9,10 @@ export interface AttestationRecord {
   nonce: string;
   at: number;
   verified: boolean;
+  /** vendor evidence proved the hardware (e.g. NVIDIA NRAS), not only the provider's own signature */
+  hardware?: boolean;
+  /** vendor GPU identities from the evidence (NVIDIA: ueid) */
+  gpuIds?: string[];
   reason?: string;
 }
 
@@ -17,6 +21,8 @@ export interface ProviderNode {
   sku: Sku;
   gpus: number;
   gpuUuids: string[];
+  /** vendor GPU identities (NVIDIA ueid) pinned at the first hardware verification; later evidence must match */
+  gpuIds?: string[];
   priceNetPerGpuHour: string; // USDG
   available: boolean;
   measurement: string; // registered measurement the attestation must match

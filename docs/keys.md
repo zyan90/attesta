@@ -94,6 +94,27 @@ streams that name it:
 For the facilitator, just swap the setting: it is not an arbiter on any stream. Fund the new gas wallet
 first, then drain the old one.
 
+## NVIDIA GPU attestation (direct providers)
+
+`GPU_ATTESTATION=nras` makes the API and every verifier seat send a direct provider's raw GPU evidence to
+NVIDIA's Remote Attestation Service themselves, and accept the node as hardware attested only when NVIDIA's
+ES384-signed answer (keys at `https://nras.attestation.nvidia.com/.well-known/jwks.json`) echoes Attesta's
+nonce and every GPU passes. Set it on `attesta`, `attesta-worker` and every verifier seat.
+
+| Setting | Value |
+|---|---|
+| `GPU_ATTESTATION` | `nras` (`off`: direct providers stay `bonded`, 5% take) |
+| `NRAS_GPU_URL` | optional; default `https://nras.attestation.nvidia.com/v3/attest/gpu` |
+| `NVIDIA_ATTESTATION_SERVICE_KEY` 🔒 | optional; an NVIDIA attestation service key, sent as a bearer token |
+
+Provider side: the GPU host collects evidence with NVIDIA's attestation SDK or `nvattest` for the nonce
+Attesta hands out (`attestation_nonce` in the heartbeat, 64 hex characters), and sends it base64-encoded as
+the report's `evidence`: the SDK's `get_evidence()` list (`[{ evidence, certificate, arch }]`) or
+`{ arch, evidence_list: [{ evidence, certificate }] }`. `arch` must be `HOPPER` (H100, H200).
+
+NVIDIA's tokens name each GPU by `ueid`, not by the `nvidia-smi` UUID, so the first verified evidence pins a
+node's ueids; different GPUs, or a later report without evidence, fail attestation.
+
 ## Checks
 
 - `npm run preflight` with the live variables: each signer shows `PASS <address> (turnkey)` or

@@ -290,6 +290,16 @@ if (liveMoney) {
   const wild = cfg.corsOrigins.includes('*');
   add(wild ? 'FAIL' : cfg.corsOrigins.length ? 'PASS' : 'WARN', 'CORS_ORIGINS', wild ? 'CORS_ORIGINS=* is refused with real payments: list the exact browser origins' : cfg.corsOrigins.length ? cfg.corsOrigins.join(', ') : 'empty: no browser origin may call the API (agents and servers are unaffected)');
 }
+// NVIDIA GPU attestation: without it direct providers stay bonded (5%) and none is hardware attested
+if (cfg.gpuAttestation === 'nras') {
+  try {
+    const r = await fetch(`${new URL(cfg.nrasGpuUrl).origin}/.well-known/jwks.json`, { signal: AbortSignal.timeout(20_000) });
+    const n = r.ok ? ((await r.json()) as any)?.keys?.length ?? 0 : 0;
+    add(n ? 'PASS' : 'FAIL', 'GPU attestation (NVIDIA NRAS)', n ? `${new URL(cfg.nrasGpuUrl).host}: ${n} signing keys` : `no signing keys at ${new URL(cfg.nrasGpuUrl).origin}/.well-known/jwks.json (HTTP ${r.status})`);
+  } catch (e) {
+    add('FAIL', 'GPU attestation (NVIDIA NRAS)', (e as Error).message.split('\n')[0]!);
+  }
+} else if (live.bull) add('WARN', 'GPU attestation (NVIDIA NRAS)', 'GPU_ATTESTATION=off: direct providers stay bonded (5% take); none is hardware attested');
 if (live.bull && cfg.akash.mode === 'fake') add('FAIL', 'Akash supply', 'AKASH_MODE=fake with BULL_MODE=http: simulated Akash offers would be paid real USDG (set AKASH_MODE=http with its keys, or off)');
 // the OFAC SDN wallet list (src/trust/ofac.ts) is the required screen; yente is an optional extra on top
 try {

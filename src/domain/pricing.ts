@@ -4,8 +4,12 @@ import { bad } from '../lib/util.ts';
 import type { LineItems, Source, TrustClass } from './types.ts';
 
 /** Locked take: 3% for bonded/attested direct providers, 5% for everyone else. */
-export function takeBps(source: Source, trustClass: TrustClass): number {
-  return source === 'direct' && trustClass !== 'aggregated' ? LOCKED.takeBps.bondedDirect : LOCKED.takeBps.default;
+/**
+ * Attesta's take: 3% only for a direct, bonded node whose hardware vendor evidence verified (NVIDIA
+ * attestation); every other node, bonded or pooled, pays 5%.
+ */
+export function takeBps(source: Source, trustClass: TrustClass, hardwareAttested: boolean): number {
+  return source === 'direct' && trustClass !== 'aggregated' && hardwareAttested ? LOCKED.takeBps.bondedDirect : LOCKED.takeBps.default;
 }
 
 export interface PlanInput {

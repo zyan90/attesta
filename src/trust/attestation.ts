@@ -1,10 +1,13 @@
 // Attestation checks by trust class (brief §5.3.1).
 //
-// bonded_attested: the provider agent signs a report binding the job nonce, the GPU UUIDs and
-//   the node's registered measurement. Evidence (e.g. an NVIDIA nvtrust token) is carried and
-//   hashed into the receipt; vendor-root verification plugs in via EvidenceVerifier.
-// confidential: requires TDX/SEV-SNP + NVIDIA CC evidence verified against vendor roots. No
-//   verifier plugin ships in the MVP, so this class fails closed unless one is registered.
+// bonded_attested: the provider agent signs a report binding the nonce, the GPU UUIDs and the node's
+//   registered measurement. That signature proves who sent the report, not the hardware: a node is
+//   "hardware attested" only when a registered EvidenceVerifier checked vendor evidence (platform `gpu`:
+//   NVIDIA's attestation service, src/trust/nras.ts). A report without evidence, or with no GPU verifier
+//   configured, is accepted as self-reported: the provider is `bonded` (5% take), never
+//   `bonded_attested` (3%). Evidence that is present and fails is a failed attestation.
+// confidential: requires TDX/SEV-SNP + NVIDIA CC evidence verified against vendor roots. No such
+//   verifier ships yet, so this class fails closed until one is registered for tdx/sev_snp/nvidia_cc.
 import { hashOf } from '../lib/util.ts';
 import type { AttestationRecord, Provider, ProviderNode, TrustClass } from '../domain/types.ts';
 import { verifySigned } from './signing.ts';
@@ -19,9 +22,23 @@ export interface AttestationReport {
   issued_at: number; // unix seconds
 }
 
+/** What a verifier may check the evidence against: the registered node (GPU count, pinned GPU ids). */
+export interface EvidenceContext {
+  node: Pick<ProviderNode, 'nodeId' | 'gpus' | 'gpuUuids' | 'gpuIds'>;
+  trustClass: TrustClass;
+}
+export interface EvidenceResult {
+  ok: boolean;
+  reason?: string;
+  /** true when vendor evidence proved the hardware (not just the provider's own signature) */
+  hardware?: boolean;
+  /** vendor GPU identities found in the evidence (NVIDIA: ueid), pinned on first verification */
+  gpuIds?: string[];
+}
+/** A vendor evidence verifier. Register one per platform: gpu (NVIDIA NRAS), tdx, sev_snp, nvidia_cc. */
 export interface EvidenceVerifier {
   platforms: AttestationRecord['platform'][];
-  verify(report: AttestationReport): Promise<{ ok: boolean; reason?: string }>;
+  verify(report: AttestationReport, ctx: EvidenceContext): Promise<EvidenceResult>;
 }
 
 let plugins: EvidenceVerifier[] = [];
@@ -44,15 +61,20 @@ export async function checkAttestation(
   nowS: number,
   maxAgeS: number,
 ): Promise<AttestationRecord> {
-  const rec = (verified: boolean, reason?: string): AttestationRecord => ({
+  const rec = (verified: boolean, reason?: string, hw?: EvidenceResult): AttestationRecord => ({
     hash: hashOf({ report, signature }),
     platform: report.platform,
     measurement: report.measurement,
     nonce: report.nonce,
     at: nowS * 1000,
     verified,
+    hardware: verified && !!hw?.hardware,
+    ...(verified && hw?.gpuIds?.length ? { gpuIds: hw.gpuIds } : {}),
     ...(reason ? { reason } : {}),
   });
+  const ctx: EvidenceContext = { node, trustClass };
+  // a node's vendor GPU identities, once verified, never change while it stays registered
+  const samePins = (r: EvidenceResult) => !node.gpuIds?.length || !r.gpuIds?.length || [...r.gpuIds].sort().join() === [...node.gpuIds].sort().join();
   if (!report || typeof report !== 'object' || typeof report.node_id !== 'string' || !Array.isArray(report.gpu_uuids) || typeof report.nonce !== 'string' || typeof report.issued_at !== 'number') return rec(false, 'malformed report');
   if (!(await verifySigned('attestation_v1', report, signature, provider.agentKey))) return rec(false, 'bad signature');
   if (report.node_id !== node.nodeId) return rec(false, 'wrong node');
@@ -64,16 +86,24 @@ export async function checkAttestation(
     if (!['tdx', 'sev_snp', 'nvidia_cc'].includes(report.platform)) return rec(false, 'confidential class needs TDX/SEV-SNP + NVIDIA CC evidence');
     const p = plugins.find((v) => v.platforms.includes(report.platform));
     if (!p) return rec(false, 'no confidential evidence verifier configured');
-    const r = await p.verify(report);
-    return rec(r.ok, r.reason);
+    const r = await p.verify(report, ctx);
+    if (r.ok && !samePins(r)) return rec(false, 'GPU identity changed since it was verified');
+    return rec(r.ok && r.hardware === true, r.ok && !r.hardware ? 'confidential evidence was not hardware-verified' : r.reason, r);
   }
   const p = plugins.find((v) => v.platforms.includes(report.platform));
-  if (p) {
-    const r = await p.verify(report);
+  if (report.platform === 'gpu') {
+    // no evidence, or no GPU verifier configured: self-reported (bonded, never hardware attested), unless
+    // this node was already hardware verified: then every later attestation must be verified again
+    if (!report.evidence || !p) return node.gpuIds?.length ? rec(false, 'this node is hardware attested: its GPU evidence must be verified again') : rec(true);
+    const r = await p.verify(report, ctx);
     if (!r.ok) return rec(false, r.reason);
-  } else if (report.platform !== 'gpu') {
+    if (!samePins(r)) return rec(false, 'GPU identity changed since it was verified');
+    return rec(true, undefined, r);
+  }
+  if (!p) {
     // fail closed: evidence this seat cannot read (e.g. an Akash lease without Akash access) is never waved through
     return rec(false, `no verifier for ${String(report.platform)} evidence on this seat`);
   }
-  return rec(true);
+  const r = await p.verify(report, ctx);
+  return r.ok ? rec(true, undefined, r) : rec(false, r.reason);
 }

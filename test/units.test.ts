@@ -17,10 +17,13 @@ test('money: whole-unit strings <-> atomic, fee rounding up', () => {
   assert.equal(fromRaw(bullFeeUsd(toRaw('100000'))), '250', 'Bull max fee');
 });
 
-test('take rate is locked: 3% bonded/attested direct, 5% otherwise', () => {
-  assert.equal(takeBps('direct', 'bonded_attested'), 300);
-  assert.equal(takeBps('direct', 'confidential'), 300);
-  assert.equal(takeBps('akash', 'aggregated'), 500);
+test('take rate is locked: 3% for a hardware-attested direct host, 5% otherwise', () => {
+  assert.equal(takeBps('direct', 'bonded_attested', true), 300);
+  assert.equal(takeBps('direct', 'confidential', true), 300);
+  assert.equal(takeBps('akash', 'aggregated', true), 500);
+  // a bonded host whose hardware is not verified pays 5% (decision 2026-12-03)
+  assert.equal(takeBps('direct', 'bonded_attested', false), 500);
+  assert.equal(takeBps('direct', 'confidential', false), 500);
 });
 
 test('plan: 15-minute slices, exposure = one interval', () => {

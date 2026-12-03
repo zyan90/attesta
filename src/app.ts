@@ -16,6 +16,8 @@ import { DenylistSource, LayeredSource, screenWallet } from './trust/screening.t
 import { YenteSource } from './trust/yente.ts';
 import { AnySource, OfacSource, ofacStatus, refreshOfacIfDue, requireFreshOfacList } from './trust/ofac.ts';
 import { AkashAdapter } from './adapters/akash/adapter.ts';
+import { registerEvidenceVerifier } from './trust/attestation.ts';
+import { NrasGpuVerifier } from './trust/nras.ts';
 import { HttpAkash, type AkashClient } from './adapters/akash/client.ts';
 import { FakeAkash } from './adapters/akash/fake.ts';
 import { Facilitator, FakeChain, HttpChain, type X402Chain } from './x402/facilitator.ts';
@@ -178,6 +180,8 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
   };
   const market = new Market({ cfg, store, clock, bull, executor, panel, sanctions, index, obs, ...(opts.log ? { log: opts.log } : {}), ...(opts.onAlert ? { onAlert: opts.onAlert } : {}) });
 
+  // NVIDIA GPU evidence for direct providers: without it they stay bonded (5%), never hardware attested
+  if (cfg.gpuAttestation === 'nras') registerEvidenceVerifier(new NrasGpuVerifier({ url: cfg.nrasGpuUrl, serviceKey: cfg.nvidiaAttestationServiceKey, now: () => clock.now() }));
   let akash: AkashAdapter | undefined;
   let fakeAkash: FakeAkash | undefined;
   if (cfg.akash.mode !== 'off') {

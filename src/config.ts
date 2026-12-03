@@ -156,6 +156,12 @@ export interface Config {
   fundingGraceSeconds: number;
   heartbeatTimeoutSeconds: number;
   attestationMaxAgeSeconds: number;
+  /** GPU_ATTESTATION: `nras` verifies direct providers' NVIDIA GPU evidence with NVIDIA's attestation service; `off` leaves them bonded (5%). */
+  gpuAttestation: 'off' | 'nras';
+  /** NRAS_GPU_URL: NVIDIA's GPU attestation endpoint (its origin also serves the signing keys) */
+  nrasGpuUrl: string;
+  /** NVIDIA_ATTESTATION_SERVICE_KEY (sealed, optional): sent as a bearer token to NRAS when set */
+  nvidiaAttestationServiceKey: string;
   provisionTimeoutSeconds: number;
   maxMutationsPerHour: number;
   confidentialEnabled: boolean;
@@ -272,6 +278,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     fundingGraceSeconds: num(env.FUNDING_GRACE_SECONDS, 180),
     heartbeatTimeoutSeconds: num(env.HEARTBEAT_TIMEOUT_SECONDS, 30),
     attestationMaxAgeSeconds: num(env.ATTESTATION_MAX_AGE_SECONDS, 24 * 3600),
+    gpuAttestation: mode('GPU_ATTESTATION', env.GPU_ATTESTATION, ['off', 'nras'], 'off'),
+    nrasGpuUrl: str(env.NRAS_GPU_URL, 'https://nras.attestation.nvidia.com/v3/attest/gpu'),
+    nvidiaAttestationServiceKey: str(env.NVIDIA_ATTESTATION_SERVICE_KEY, ''),
     provisionTimeoutSeconds: num(env.PROVISION_TIMEOUT_SECONDS, 300),
     maxMutationsPerHour: 10,
     confidentialEnabled: bool(env.CONFIDENTIAL_CLASS_ENABLED, false),
@@ -320,6 +329,7 @@ function validate(cfg: Config): Config {
   }
   if (cfg.x402.maxTimeoutSeconds < 30 || cfg.x402.maxTimeoutSeconds > 600) fail('X402_MAX_TIMEOUT_SECONDS must be 30-600');
   if (!/^https?:\/\/\S+$/.test(cfg.sanctionsListUrl)) fail('SANCTIONS_LIST_URL must be an http(s) URL');
+  if (!/^https:\/\/[^\s/]+\/\S*$/.test(cfg.nrasGpuUrl)) fail('NRAS_GPU_URL must be an https URL');
   if (!Number.isFinite(cfg.sanctionsListMaxAgeHours) || cfg.sanctionsListMaxAgeHours < 25 || cfg.sanctionsListMaxAgeHours > 720) fail('SANCTIONS_LIST_MAX_AGE_HOURS must be 25-720 (the worker refreshes every 24 h)');
   if (cfg.sanctionsYenteUrl && !/^https?:\/\/[^\s]+$/.test(cfg.sanctionsYenteUrl)) fail('SANCTIONS_YENTE_URL must be an http(s) URL');
   if (!Number.isInteger(cfg.sanctionsYenteTimeoutMs) || cfg.sanctionsYenteTimeoutMs < 500 || cfg.sanctionsYenteTimeoutMs > 30_000) fail('SANCTIONS_YENTE_TIMEOUT_MS must be 500-30000');

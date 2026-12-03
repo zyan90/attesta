@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { signerFromKey, type Signer } from '../src/trust/signing.ts';
 import { signVote, type VoteRequest } from '../src/trust/verdict.ts';
 import { registerEvidenceVerifier } from '../src/trust/attestation.ts';
+import { NrasGpuVerifier } from '../src/trust/nras.ts';
 import { HttpAkash, type AkashClient } from '../src/adapters/akash/client.ts';
 import { isEligibleAkashProvider, verifyAkashLease, type EligibilityRules } from '../src/adapters/akash/lease.ts';
 import { systemClock, type Clock } from '../src/lib/util.ts';
@@ -30,6 +31,8 @@ export interface VerifierOptions {
   clock?: Clock;
   /** Akash access so this seat re-reads leases itself; without it, lease evidence is voted down. */
   akash?: { client: AkashClient; rules: EligibilityRules };
+  /** NVIDIA GPU attestation: this seat sends GPU evidence to NRAS itself (GPU_ATTESTATION=nras). */
+  nras?: { url?: string; serviceKey?: string };
   log?: (m: string) => void;
 }
 
@@ -42,6 +45,7 @@ export function createVerifier(o: VerifierOptions): { server: Server; signer: Si
   const seatLabel = o.seat === 0 ? 'attesta' : 'independent';
   const log = o.log ?? ((m: string) => console.log(JSON.stringify({ at_utc: new Date().toISOString(), seat: o.seat, msg: m })));
 
+  if (o.nras) registerEvidenceVerifier(new NrasGpuVerifier({ ...o.nras, now: () => clock.now() }));
   if (o.akash) {
     let eligible: string[] = [];
     let at = 0;
@@ -111,6 +115,7 @@ async function main() {
     seat,
     privateKey: key,
     ...(token ? { token } : {}),
+    ...(process.env.GPU_ATTESTATION === 'nras' ? { nras: { ...(process.env.NRAS_GPU_URL ? { url: process.env.NRAS_GPU_URL } : {}), ...(process.env.NVIDIA_ATTESTATION_SERVICE_KEY ? { serviceKey: process.env.NVIDIA_ATTESTATION_SERVICE_KEY } : {}) } } : {}),
     ...(akashKey
       ? { akash: { client: new HttpAkash(process.env.AKASH_API_BASE || 'https://console-api.akash.network', akashKey), rules: { minUptime7d: Number(process.env.AKASH_MIN_UPTIME_7D || 0.9), allowlist: (process.env.AKASH_PROVIDER_ALLOWLIST ?? '').split(',').filter(Boolean), auditors: (process.env.AKASH_AUDITORS ?? 'akash1365yvmc4s7awdyj3n2sav7xfx76adc6dnmlx63').split(',').filter(Boolean) } } }
       : {}),

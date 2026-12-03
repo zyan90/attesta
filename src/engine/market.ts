@@ -338,7 +338,10 @@ export class Market {
     }
     const fp = this.updateProvider(p.id, (x) => {
       const n = x.nodes.find((y) => y.nodeId === node.nodeId);
-      if (n) n.lastAttestation = rec;
+      if (n) {
+        n.lastAttestation = rec;
+        if (rec.verified && rec.hardware && rec.gpuIds?.length && !n.gpuIds?.length) n.gpuIds = rec.gpuIds;
+      }
     });
     await this.refreshListing(fp);
     return { verified: rec.verified, reason: rec.reason ?? null, hash: rec.hash, listed: this.d.store.get<Provider>(C.providers, p.id)!.listed };
@@ -446,6 +449,8 @@ export class Market {
       skus: [...new Set(p.nodes.map((n) => n.sku))],
       bond_usdg: p.bond?.amountUsdg ?? '0',
       bond_agreement_id: p.bond?.agreementId ?? null,
+      status: providerStatus(p),
+      nodes: p.nodes.map((n) => ({ node_id: n.nodeId, sku: n.sku, gpus: n.gpus, hardware_attested: nodeHardwareAttested(n), last_attested_at: utcMs(n.lastAttestation?.at ?? null) })),
       last_attested_at: utcMs(p.nodes.map((n) => n.lastAttestation?.at ?? 0).reduce((a, b) => Math.max(a, b), 0) || null),
       last_heartbeat_at: utcMs(p.lastHeartbeatAt),
       score: p.score,
@@ -489,7 +494,8 @@ export class Market {
   }
 
   offerView(p: Provider, n: ProviderNode) {
-    const bps = takeBps(p.source, p.trustClass);
+    const hardware = nodeHardwareAttested(n);
+    const bps = takeBps(p.source, p.trustClass, hardware);
     const net = toRaw(n.priceNetPerGpuHour);
     const gross = net + (net * BigInt(bps) + 9_999n) / 10_000n;
     return {
@@ -503,6 +509,8 @@ export class Market {
       region: p.region,
       price_net_usdg_per_gpu_hour: n.priceNetPerGpuHour,
       attesta_fee_bps: bps,
+      provider_status: providerStatus(p),
+      hardware_attested: hardware,
       price_usdg_per_gpu_hour: fromRaw(gross),
       last_attested_at: utcMs(n.lastAttestation?.at),
       reputation: p.score,
@@ -845,7 +853,7 @@ export class Market {
       workload: req.workload ?? {},
       streams: [],
       intervals: [],
-      attestationNonce: randomBytes(16).toString('hex'),
+      attestationNonce: randomBytes(32).toString('hex'), // 64 hex: the nonce format NVIDIA GPU evidence uses
       attestVotes: [],
       liveVotes: [],
       history: [{ at: this.now, from: null, to: 'reserved', actor: caller.key.wallet, reason: 'launch' }],
@@ -1032,7 +1040,10 @@ export class Market {
       const rec = job.attestation!;
       this.updateProvider(p.id, (fp) => {
         const fn = fp.nodes.find((n) => n.nodeId === node.nodeId);
-        if (fn) fn.lastAttestation = rec;
+        if (fn) {
+          fn.lastAttestation = rec;
+          if (rec.hardware && rec.gpuIds?.length && !fn.gpuIds?.length) fn.gpuIds = rec.gpuIds;
+        }
       });
       transition(job, 'running', 'panel', '2-of-3 attest_ok', this.now);
       transition(job, 'streaming', 'attesta', 'interval stream live', this.now);
@@ -1571,6 +1582,21 @@ export class Market {
       updated_at: utcMs(job.updatedAt),
     };
   }
+}
+
+/** A node's hardware is attested when its latest attestation passed with verified vendor evidence. */
+export function nodeHardwareAttested(n: ProviderNode): boolean {
+  return !!(n.lastAttestation?.verified && n.lastAttestation.hardware);
+}
+
+/**
+ * pending: no valid bond yet. bonded: bonded, hardware not verified (self-reported attestation; 5% take).
+ * bonded_attested: bonded and at least one node's hardware verified by vendor evidence (3% on those nodes).
+ * Aggregated supply (Akash) is attested per job by lease evidence and reports bonded once bonded.
+ */
+export function providerStatus(p: Provider): 'pending' | 'bonded' | 'bonded_attested' {
+  if (!p.bond) return 'pending';
+  return p.source === 'direct' && p.nodes.some(nodeHardwareAttested) ? 'bonded_attested' : 'bonded';
 }
 
 /** Panel votes are signed with `at` (epoch ms) in the signed body: keep it, add the UTC form. */

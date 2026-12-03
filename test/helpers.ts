@@ -8,6 +8,20 @@ import { createClient, type AttestaClient } from '../src/sdk/client.ts';
 import { signerFromKey, type Signer } from '../src/trust/signing.ts';
 import type { FakeBull } from '../src/settlement/fakeBull.ts';
 import { signedMeter, signedReport, simulatedSamples } from '../daemons/agent-core.ts';
+import { registerEvidenceVerifier } from '../src/trust/attestation.ts';
+
+/** Test stand-in for NVIDIA's attestation service: evidence "test-gpu:<ueid>,..." proves the hardware. */
+export const testGpuEvidence = (ueids: string[]) => Buffer.from(`test-gpu:${ueids.join(',')}`).toString('base64');
+registerEvidenceVerifier({
+  platforms: ['gpu'],
+  verify: async (r, ctx) => {
+    const s = Buffer.from(r.evidence ?? '', 'base64').toString('utf8');
+    if (!s.startsWith('test-gpu:')) return { ok: false, reason: 'test GPU evidence rejected' };
+    const ids = s.slice('test-gpu:'.length).split(',').filter(Boolean);
+    if (ids.length !== ctx.node.gpus) return { ok: false, reason: `evidence for ${ids.length} GPU(s), node registered ${ctx.node.gpus}` };
+    return { ok: true, hardware: true, gpuIds: ids.sort() };
+  },
+});
 
 export interface World {
   app: App;
@@ -17,7 +31,8 @@ export interface World {
   close(): Promise<void>;
   buyer: { signer: Signer; client: AttestaClient };
   providers: Prov[];
-  addProvider(opts?: { price?: string; trust?: 'bonded_attested'; region?: string }): Promise<Prov>;
+  /** hardware (default true): the node's GPUs are verified (test GPU evidence), so it is bonded_attested at 3% */
+  addProvider(opts?: { price?: string; trust?: 'bonded_attested'; region?: string; hardware?: boolean }): Promise<Prov>;
   fund(jobId: string, view?: any): Promise<any>;
   cancelAll(jobId: string): Promise<any>;
   tick(): Promise<void>;
@@ -81,7 +96,8 @@ export async function world(cfg: Record<string, unknown> = {}, opts: { store?: S
       });
       const agreementId = bull.sendBond(reg.bond_transactions[0].ref);
       await client.providers.confirmBond(agreementId);
-      const nodeReport = await signedReport(agent, { node_id: nodeId, platform: 'gpu', gpu_uuids: uuids, measurement, nonce: 'node' }, Math.floor(clock.now() / 1000));
+      const evidence = opts.hardware === false ? {} : { evidence: testGpuEvidence([`ueid-${n}`]) };
+      const nodeReport = await signedReport(agent, { node_id: nodeId, platform: 'gpu', gpu_uuids: uuids, measurement, nonce: 'node', ...evidence }, Math.floor(clock.now() / 1000));
       await client.providers.attestNode(nodeReport.report, nodeReport.signature);
       const p: Prov = {
         id: reg.provider.id,
@@ -95,7 +111,7 @@ export async function world(cfg: Record<string, unknown> = {}, opts: { store?: S
         async attestJob(jobId, o = {}) {
           const hb: any = await p.heartbeat();
           const a = hb.assignments.find((x: any) => x.job_id === jobId);
-          const r = await signedReport(agent, { node_id: nodeId, platform: 'gpu', gpu_uuids: uuids, measurement: o.measurement ?? measurement, nonce: a.attestation_nonce }, Math.floor(clock.now() / 1000));
+          const r = await signedReport(agent, { node_id: nodeId, platform: 'gpu', gpu_uuids: uuids, measurement: o.measurement ?? measurement, nonce: a.attestation_nonce, ...evidence }, Math.floor(clock.now() / 1000));
           return client.providers.attestJob(jobId, r.report, r.signature);
         },
         async meter(jobId, o = {}) {
