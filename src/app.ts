@@ -93,6 +93,9 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
   const httpBull = cfg.bullMode === 'http';
   const httpX402 = cfg.x402.mode === 'http';
   const zeroAddr = (a: string) => !isAddress(a) || /^0x0+$/i.test(a) || /^0x0{30,}/i.test(a);
+  // simulated supply is never paid real money, and real supply never pays a placeholder
+  if (httpBull && cfg.akash.mode === 'fake') throw new Error('AKASH_MODE=fake cannot run with BULL_MODE=http: simulated Akash offers would be paid real USDG (set AKASH_MODE=http with its keys, or off)');
+  if (cfg.akash.mode === 'http' && zeroAddr(cfg.akash.payoutAddress)) throw new Error('AKASH_MODE=http requires AKASH_PAYOUT_ADDRESS (a real wallet; the default is a placeholder)');
   // the 2-of-3 panel: separate verifier services with their own persistent keys in live mode
   if (httpBull) {
     if (cfg.verifierUrls.length !== LOCKED.panel.size) throw new Error(`BULL_MODE=http requires VERIFIER_URLS: the ${LOCKED.panel.size} verifier services, seat 0 (the disclosed Attesta seat) first; got ${cfg.verifierUrls.length}`);
