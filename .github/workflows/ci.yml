@@ -32,6 +32,7 @@ jobs:
       # dev dependencies too (stricter than the line above)
       - run: npm audit --audit-level=high
       - run: npm run typecheck
+      - run: npm run lint
       - name: test (SQLite)
         run: npm test
       - name: test (Postgres)
