@@ -76,7 +76,15 @@ export async function handleMcp(m: Market, req: IncomingMessage, res: ServerResp
     res.writeHead(405, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed (stateless server: POST only)' }, id: null }));
     return;
   }
-  const caller = () => ({ key: m.authenticate(bearer(req)), country: requestCountry(req, m.d.cfg.trustedEdge, m.d.cfg.edgeClientIpHeader) });
+  let counted = false;
+  const caller = () => {
+    const c = { key: m.authenticate(bearer(req)), country: requestCountry(req, m.d.cfg.trustedEdge, m.d.cfg.edgeClientIpHeader) };
+    if (!counted) {
+      counted = true;
+      m.limitWallet(c.key.wallet, 'req', m.d.cfg.walletRequestsPerMinute, 60_000, `signed-in requests are limited to ${m.d.cfg.walletRequestsPerMinute}/minute per wallet`);
+    }
+    return c;
+  };
   const server = buildMcp(m, caller, limit);
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   res.on('close', () => {

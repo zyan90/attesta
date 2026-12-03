@@ -727,7 +727,20 @@ export class Market {
   }
 
   // ------------------------------------------------------------------ reserve / launch
+  /** Per-wallet counter in the shared store (every instance sees it); over the limit is a 429. */
+  limitWallet(wallet: string, what: string, max: number, windowMs: number, message: string) {
+    if (this.d.store.hit(`wallet:${wallet.toLowerCase()}:${what}`, Math.floor(this.now / windowMs)) > max) {
+      this.d.obs?.inc('attesta_rate_limited_total');
+      throw new AppError(429, 'rate_limited', message);
+    }
+  }
+  private limitJobCreates(caller: Caller) {
+    const n = this.d.cfg.jobCreatesPerWalletPerHour;
+    this.limitWallet(caller.key.wallet, 'job_create', n, 3_600_000, `at most ${n} job reservations or launches per wallet per hour`);
+  }
+
   reserve(caller: Caller, previewId: string, quoteId: string) {
+    this.limitJobCreates(caller);
     const q = this.getQuote(quoteId);
     const pv = this.checkPreview(caller, previewId, 'reserve', { quoteId });
     const until = this.now + this.d.cfg.reserveTtlSeconds * 1000;
@@ -778,6 +791,7 @@ export class Market {
   }
 
   async launch(caller: Caller, req: { preview_id?: string; quote_id?: string; reserve_id?: string; workload?: Workload }) {
+    this.limitJobCreates(caller);
     const quoteId = req.quote_id ?? req.reserve_id;
     if (!quoteId) throw bad('quote_required', 'quote_id or reserve_id is required');
     const w = req.workload ?? {};

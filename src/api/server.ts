@@ -121,12 +121,12 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
   });
   // public chain and product parameters (pins, cap, fees) so clients never hand-copy contract addresses
   add('GET', '/v1/config', () => publicConfig(m.d.cfg), { limited: true });
-  add('GET', '/v1/skus', () => ({ skus: m.skus() }));
+  add('GET', '/v1/skus', () => ({ skus: m.skus() }), { limited: true });
   add('GET', '/v1/offers', ({ query: q }) => ({ offers: m.offers(q) }), { limited: true });
   add('POST', '/v1/quotes', ({ body }) => m.quoteView(m.createQuote(body)), { status: 201, limited: true });
-  add('GET', '/v1/providers/:id', ({ params }) => m.getProvider(params.id!));
-  add('GET', '/v1/receipts/:id', ({ params }) => m.receipt(params.id!));
-  add('GET', '/v1/credits/:wallet', ({ params }) => m.credits(params.wallet!));
+  add('GET', '/v1/providers/:id', ({ params }) => m.getProvider(params.id!), { limited: true });
+  add('GET', '/v1/receipts/:id', ({ params }) => m.receipt(params.id!), { limited: true });
+  add('GET', '/v1/credits/:wallet', ({ params }) => m.credits(params.wallet!), { limited: true });
 
   // ---------------------------------------------------------------- sign-in with wallet
   // unauthenticated and each challenge is stored: counted against the same per-client budget as the free endpoints
@@ -248,7 +248,15 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
         query: check(route.schema.query, Object.fromEntries(url.searchParams), 'query', route.schema.code),
         body: route.method === 'GET' ? undefined : check(route.schema.body, body ?? {}, 'body', route.schema.code),
       };
-      const caller = () => ({ key: m.authenticate(bearer(req)), country: requestCountry(req, m.d.cfg.trustedEdge, m.d.cfg.edgeClientIpHeader) });
+      let counted = false;
+      const caller = () => {
+        const c = { key: m.authenticate(bearer(req)), country: requestCountry(req, m.d.cfg.trustedEdge, m.d.cfg.edgeClientIpHeader) };
+        if (!counted) {
+          counted = true;
+          m.limitWallet(c.key.wallet, 'req', m.d.cfg.walletRequestsPerMinute, 60_000, `signed-in requests are limited to ${m.d.cfg.walletRequestsPerMinute}/minute per wallet`);
+        }
+        return c;
+      };
       let idemKey: string | null = null;
       if (route.idem) {
         const k = req.headers['idempotency-key'];

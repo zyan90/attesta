@@ -105,6 +105,10 @@ export interface Config {
   x402: import('./x402/routes.ts').X402Config;
   /** Free (unpaid) quotes and offer searches per client IP per minute. */
   freeRequestsPerMinute: number;
+  /** Signed-in requests per wallet per minute (REST and MCP). */
+  walletRequestsPerMinute: number;
+  /** Job reservations plus launches per wallet per hour; a hard server limit the wallet's policy cannot loosen. */
+  jobCreatesPerWalletPerHour: number;
   port: number;
   dbPath: string;
   /** Postgres connection string (Railway: ${{Postgres.DATABASE_URL}}); required in http modes. */
@@ -230,6 +234,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       maxTimeoutSeconds: num(env.X402_MAX_TIMEOUT_SECONDS, 60),
     },
     freeRequestsPerMinute: num(env.FREE_REQUESTS_PER_MINUTE, 60),
+    walletRequestsPerMinute: num(env.WALLET_REQUESTS_PER_MINUTE, 120),
+    jobCreatesPerWalletPerHour: num(env.JOB_CREATES_PER_WALLET_PER_HOUR, 20),
     port: num(env.PORT, 8787),
     dbPath: str(env.DB_PATH, './attesta.db'),
     databaseUrl: str(env.DATABASE_URL, ''),
@@ -304,6 +310,9 @@ function validate(cfg: Config): Config {
     if (!/^\d+(\.\d{1,6})?$/.test(v)) fail(`${k} must be a USDG amount, got "${v}"`);
   }
   if (cfg.heartbeatTimeoutSeconds < 5) fail('HEARTBEAT_TIMEOUT_SECONDS must be >= 5');
+  for (const [k, v] of Object.entries({ FREE_REQUESTS_PER_MINUTE: cfg.freeRequestsPerMinute, WALLET_REQUESTS_PER_MINUTE: cfg.walletRequestsPerMinute, JOB_CREATES_PER_WALLET_PER_HOUR: cfg.jobCreatesPerWalletPerHour })) {
+    if (!Number.isInteger(v) || v < 1) fail(`${k} must be a whole number >= 1`);
+  }
   if (!Number.isInteger(cfg.port) || cfg.port < 1 || cfg.port > 65535) fail('PORT must be 1-65535');
   if (cfg.akash.minUptime7d > 1) fail('AKASH_MIN_UPTIME_7D is a ratio between 0 and 1');
   for (const [k, v] of Object.entries({ X402_QUOTE_PRICE_USDG: cfg.x402.quotePriceUsdg, X402_HOLD_PRICE_USDG: cfg.x402.holdPriceUsdg })) {
