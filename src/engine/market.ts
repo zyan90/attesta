@@ -1004,11 +1004,12 @@ export class Market {
 
   private async enterProvisioning(job: Job) {
     const p = this.d.store.get<Provider>(C.providers, job.providerId);
-    const aggregated = p?.source === 'akash';
+    const aggregated = p?.source === 'akash' || p?.source === 'runpod';
     // Aggregated supply can take minutes to spin up (bids, image pull): hold every stream paused so
     // the buyer pays nothing until the panel has verified the running lease.
     if (aggregated) await this.pauseAll(job, 'waiting for the aggregated backend to start');
-    job.provisionDeadline = this.now + (aggregated ? this.d.cfg.akash.provisionTimeoutSeconds : this.d.cfg.provisionTimeoutSeconds) * 1000;
+    const timeout = p?.source === 'akash' ? this.d.cfg.akash.provisionTimeoutSeconds : p?.source === 'runpod' ? this.d.cfg.runpod.provisionTimeoutSeconds : this.d.cfg.provisionTimeoutSeconds;
+    job.provisionDeadline = this.now + timeout * 1000;
   }
 
   // ------------------------------------------------------------------ provider: job attestation and meters
@@ -1574,7 +1575,11 @@ export class Market {
       streams: job.streams.map((s) => ({ key: s.key, kind: s.kind, status: s.status, stream_id: s.streamId ?? null, amount_usdg: s.amountUsdg, payee: s.payee })),
       next_actions: actions,
       access: job.access ?? null,
-      backend: job.akash ? { kind: 'akash', phase: job.akash.phase, dseq: job.akash.dseq ?? null, provider: job.akash.provider ?? null } : null,
+      backend: job.akash
+        ? { kind: 'akash', phase: job.akash.phase, dseq: job.akash.dseq ?? null, provider: job.akash.provider ?? null }
+        : job.runpod
+          ? { kind: 'runpod', phase: job.runpod.phase, pod_id: job.runpod.podId, gpu_type: job.runpod.gpuTypeId, cloud: 'SECURE' }
+          : null,
       close_reason: job.closeReason ?? null,
       receipt_url: job.receiptHash ? `/v1/receipts/${job.id}` : null,
       history: job.history.map((h) => ({ ...h, at: utcMs(h.at) })),

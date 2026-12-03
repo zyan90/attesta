@@ -17,6 +17,8 @@ import { signerFromKey, type Signer } from '../src/trust/signing.ts';
 import { signVote, type VoteRequest } from '../src/trust/verdict.ts';
 import { registerEvidenceVerifier } from '../src/trust/attestation.ts';
 import { NrasGpuVerifier } from '../src/trust/nras.ts';
+import { HttpRunpod, type RunpodClient } from '../src/adapters/runpod/client.ts';
+import { verifyRunpodPod } from '../src/adapters/runpod/adapter.ts';
 import { HttpAkash, type AkashClient } from '../src/adapters/akash/client.ts';
 import { isEligibleAkashProvider, verifyAkashLease, type EligibilityRules } from '../src/adapters/akash/lease.ts';
 import { systemClock, type Clock } from '../src/lib/util.ts';
@@ -33,6 +35,8 @@ export interface VerifierOptions {
   akash?: { client: AkashClient; rules: EligibilityRules };
   /** NVIDIA GPU attestation: this seat sends GPU evidence to NRAS itself (GPU_ATTESTATION=nras). */
   nras?: { url?: string; serviceKey?: string };
+  /** RunPod access so this seat re-reads pods itself; without it, RunPod pod evidence is voted down. */
+  runpod?: RunpodClient;
   log?: (m: string) => void;
 }
 
@@ -46,6 +50,10 @@ export function createVerifier(o: VerifierOptions): { server: Server; signer: Si
   const log = o.log ?? ((m: string) => console.log(JSON.stringify({ at_utc: new Date().toISOString(), seat: o.seat, msg: m })));
 
   if (o.nras) registerEvidenceVerifier(new NrasGpuVerifier({ ...o.nras, now: () => clock.now() }));
+  if (o.runpod) {
+    const rp = o.runpod;
+    registerEvidenceVerifier({ platforms: ['runpod_pod'], verify: (r, ctx) => verifyRunpodPod(r, ctx, rp) });
+  }
   if (o.akash) {
     let eligible: string[] = [];
     let at = 0;
@@ -115,6 +123,7 @@ async function main() {
     seat,
     privateKey: key,
     ...(token ? { token } : {}),
+    ...(process.env.RUNPOD_API_KEY ? { runpod: new HttpRunpod(process.env.RUNPOD_API_BASE || 'https://api.runpod.io', process.env.RUNPOD_API_KEY) } : {}),
     ...(process.env.GPU_ATTESTATION === 'nras' ? { nras: { ...(process.env.NRAS_GPU_URL ? { url: process.env.NRAS_GPU_URL } : {}), ...(process.env.NVIDIA_ATTESTATION_SERVICE_KEY ? { serviceKey: process.env.NVIDIA_ATTESTATION_SERVICE_KEY } : {}) } } : {}),
     ...(akashKey
       ? { akash: { client: new HttpAkash(process.env.AKASH_API_BASE || 'https://console-api.akash.network', akashKey), rules: { minUptime7d: Number(process.env.AKASH_MIN_UPTIME_7D || 0.9), allowlist: (process.env.AKASH_PROVIDER_ALLOWLIST ?? '').split(',').filter(Boolean), auditors: (process.env.AKASH_AUDITORS ?? 'akash1365yvmc4s7awdyj3n2sav7xfx76adc6dnmlx63').split(',').filter(Boolean) } } }

@@ -20,6 +20,9 @@ import { registerEvidenceVerifier } from './trust/attestation.ts';
 import { NrasGpuVerifier } from './trust/nras.ts';
 import { HttpAkash, type AkashClient } from './adapters/akash/client.ts';
 import { FakeAkash } from './adapters/akash/fake.ts';
+import { RunpodAdapter } from './adapters/runpod/adapter.ts';
+import { HttpRunpod } from './adapters/runpod/client.ts';
+import { FakeRunpod } from './adapters/runpod/fake.ts';
 import { Facilitator, FakeChain, HttpChain, type X402Chain } from './x402/facilitator.ts';
 import { X402Routes } from './x402/routes.ts';
 
@@ -30,6 +33,8 @@ export interface App {
   fakeBull?: FakeBull;
   akash?: AkashAdapter;
   fakeAkash?: FakeAkash;
+  runpod?: RunpodAdapter;
+  fakeRunpod?: FakeRunpod;
   x402?: X402Routes;
   x402Chain?: FakeChain;
   /** Async startup (supply adapters). Call once before serving. */
@@ -81,11 +86,11 @@ function liveSigner(cfg: Config, mode: string, name: string, spec: string, envKe
   });
 }
 
-type CfgOverride = Partial<Omit<Config, 'akash' | 'x402'>> & { akash?: Partial<Config['akash']>; x402?: Partial<Config['x402']> };
+type CfgOverride = Partial<Omit<Config, 'akash' | 'x402' | 'runpod'>> & { akash?: Partial<Config['akash']>; x402?: Partial<Config['x402']>; runpod?: Partial<Config['runpod']> };
 
 export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: string; store?: Store; log?: (m: string, x?: unknown) => void; onAlert?: (a: Alert) => void; obs?: Observability } = {}): App {
   const base = loadConfig();
-  const cfg: Config = { ...base, ...opts.cfg, akash: { ...base.akash, ...opts.cfg?.akash }, x402: { ...base.x402, ...opts.cfg?.x402 } } as Config;
+  const cfg: Config = { ...base, ...opts.cfg, akash: { ...base.akash, ...opts.cfg?.akash }, x402: { ...base.x402, ...opts.cfg?.x402 }, runpod: { ...base.runpod, ...opts.cfg?.runpod } } as Config;
   const clock = opts.clock ?? systemClock;
   if (NETWORK.testnet) {
     if (cfg.bullMode === 'http') throw new Error('Bull has no Robinhood testnet deployment: use BULL_MODE=fake on CHAIN_NETWORK=robinhood-testnet (Bull is tested on mainnet with small amounts)');
@@ -98,6 +103,13 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
   // simulated supply is never paid real money, and real supply never pays a placeholder
   if (httpBull && cfg.akash.mode === 'fake') throw new Error('AKASH_MODE=fake cannot run with BULL_MODE=http: simulated Akash offers would be paid real USDG (set AKASH_MODE=http with its keys, or off)');
   if (cfg.akash.mode === 'http' && zeroAddr(cfg.akash.payoutAddress)) throw new Error('AKASH_MODE=http requires AKASH_PAYOUT_ADDRESS (a real wallet; the default is a placeholder)');
+  if (httpBull && cfg.runpod.mode === 'fake') throw new Error('a simulated RunPod cannot run with BULL_MODE=http: simulated pods would be paid real USDG');
+  if (cfg.runpod.mode === 'http') {
+    if (!cfg.runpod.apiKey) throw new Error('RUNPOD_ENABLED=true requires RUNPOD_API_KEY');
+    if (zeroAddr(cfg.runpod.payoutAddress)) throw new Error('RUNPOD_ENABLED=true requires RUNPOD_PAYOUT_ADDRESS (a real wallet; the default is a placeholder)');
+    if (!isPrivateKey(cfg.runpod.agentKey)) throw new Error('RUNPOD_ENABLED=true requires RUNPOD_AGENT_KEY (signs RunPod pod attestations and meters)');
+  }
+  if (cfg.runpod.mode !== 'off' && !(Number.isInteger(cfg.runpod.priceBufferBps) && cfg.runpod.priceBufferBps >= 0 && cfg.runpod.priceBufferBps < 500)) throw new Error(`RUNPOD_PRICE_BUFFER_BPS must be 0-499 (below 5%), got ${cfg.runpod.priceBufferBps}`);
   // the 2-of-3 panel: separate verifier services with their own persistent keys in live mode
   if (httpBull) {
     if (cfg.verifierUrls.length !== LOCKED.panel.size) throw new Error(`BULL_MODE=http requires VERIFIER_URLS: the ${LOCKED.panel.size} verifier services, seat 0 (the disclosed Attesta seat) first; got ${cfg.verifierUrls.length}`);
@@ -201,6 +213,14 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
     akash = new AkashAdapter(market, client, cfg.akash);
   }
 
+  // RunPod Secure Cloud resale: off unless RUNPOD_ENABLED=true (production needs RunPod's reseller consent)
+  let runpod: RunpodAdapter | undefined;
+  let fakeRunpod: FakeRunpod | undefined;
+  if (cfg.runpod.mode !== 'off') {
+    if (cfg.runpod.mode === 'fake') fakeRunpod = new FakeRunpod(clock);
+    runpod = new RunpodAdapter(market, fakeRunpod ?? new HttpRunpod(cfg.runpod.apiBase, cfg.runpod.apiKey), cfg.runpod);
+  }
+
   let x402: X402Routes | undefined;
   let x402Chain: FakeChain | undefined;
   if (cfg.x402.mode !== 'off') {
@@ -227,6 +247,8 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
     ...(index instanceof FakeIndexer ? { fakeIndex: index } : {}),
     ...(akash ? { akash } : {}),
     ...(fakeAkash ? { fakeAkash } : {}),
+    ...(runpod ? { runpod } : {}),
+    ...(fakeRunpod ? { fakeRunpod } : {}),
     ...(executor instanceof ChainExecutor ? { confirmer: executor.confirmer } : {}),
     async init() {
       // all three seats must be up, distinct and in order before anything is served or ticked
@@ -240,21 +262,28 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
         // the treasury receives every fee: refuse to serve if it is listed or cannot be screened
         if (await screenWallet(sanctions, cfg.treasuryAddress, true)) throw new Error('TREASURY_ADDRESS failed sanctions screening, or a configured screener (yente) is unreachable');
       }
-      if (!akash) return;
-      let bondId: string | null = cfg.akash.bondAgreementId || null;
-      if (!bondId && fakeBull) {
-        // local/fake: post the account-level bond for the Akash settlement wallet automatically
-        const floor = cfg.bondFloorUsdg.multi;
-        const r = await fakeBull.createBond({ payer: cfg.akash.payoutAddress, payee: cfg.treasuryAddress, arbiter: executor.address, amountUsdg: floor, terms: 'Attesta account-level bond for resold Akash capacity', expiryHours: 24 * 90 });
-        bondId = fakeBull.sendBond((r.steps[0] as { ref: string }).ref);
+      // local/fake: post an account-level bond for a reseller's settlement wallet automatically
+      const fakeBond = async (payer: string, what: string) => {
+        if (!fakeBull) return null;
+        const r = await fakeBull.createBond({ payer, payee: cfg.treasuryAddress, arbiter: executor.address, amountUsdg: cfg.bondFloorUsdg.multi, terms: `Attesta account-level bond for resold ${what} capacity`, expiryHours: 24 * 90 });
+        return fakeBull.sendBond((r.steps[0] as { ref: string }).ref);
+      };
+      if (akash) {
+        const bondId = cfg.akash.bondAgreementId || (await fakeBond(cfg.akash.payoutAddress, 'Akash'));
+        if (!bondId) market.log('[akash] no AKASH_BOND_AGREEMENT_ID: Akash capacity stays unlisted until a bond is attached');
+        await akash.init(bondId);
       }
-      if (!bondId) market.log('[akash] no AKASH_BOND_AGREEMENT_ID: Akash capacity stays unlisted until a bond is attached');
-      await akash.init(bondId);
+      if (runpod) {
+        const bondId = cfg.runpod.bondAgreementId || (await fakeBond(cfg.runpod.payoutAddress, 'RunPod'));
+        if (!bondId) market.log('[runpod] no RUNPOD_BOND_AGREEMENT_ID: RunPod capacity stays unlisted until a bond is attached');
+        await runpod.init(bondId);
+      }
     },
     async tick() {
       const t0 = performance.now();
       // adapters first: refresh lease liveness and inventory before the engine judges staleness
       if (akash) await akash.tick();
+      if (runpod) await runpod.tick();
       await market.tick();
       obs.observe('attesta_tick_duration_ms', performance.now() - t0);
       // live modes: keep the OFAC list fresh (checked every 10 min, downloaded once a day)

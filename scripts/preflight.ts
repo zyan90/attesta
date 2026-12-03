@@ -300,6 +300,22 @@ if (cfg.gpuAttestation === 'nras') {
     add('FAIL', 'GPU attestation (NVIDIA NRAS)', (e as Error).message.split('\n')[0]!);
   }
 } else if (live.bull) add('WARN', 'GPU attestation (NVIDIA NRAS)', 'GPU_ATTESTATION=off: direct providers stay bonded (5% take); none is hardware attested');
+// RunPod resale (RUNPOD_ENABLED): keys, a real settlement wallet, and RunPod's written consent
+if (cfg.runpod.mode === 'http') {
+  const okWallet = isAddress(cfg.runpod.payoutAddress) && !placeholder(cfg.runpod.payoutAddress);
+  add(okWallet ? 'PASS' : 'FAIL', 'RunPod settlement wallet', okWallet ? cfg.runpod.payoutAddress : 'RUNPOD_PAYOUT_ADDRESS missing');
+  if (okWallet) roles.runpodPayout = cfg.runpod.payoutAddress;
+  add(cfg.runpod.bondAgreementId ? 'PASS' : 'FAIL', 'RunPod account-level bond', cfg.runpod.bondAgreementId || 'RUNPOD_BOND_AGREEMENT_ID missing (Bull performance_bond from RUNPOD_PAYOUT_ADDRESS)');
+  try {
+    const { HttpRunpod } = await import('../src/adapters/runpod/client.ts');
+    const types = await new HttpRunpod(cfg.runpod.apiBase, cfg.runpod.apiKey).gpuTypes();
+    const ours = types.filter((g) => g.id === 'NVIDIA H100 80GB HBM3' || g.id === 'NVIDIA H200');
+    add(ours.length ? 'PASS' : 'WARN', 'RunPod API (Secure Cloud catalog)', ours.length ? ours.map((g) => `${g.id}: ${g.price?.secure ?? '?'} USD/GPU-h, ${g.availability ?? 'availability unknown'}`).join('; ') : 'no H100 SXM / H200 in the Secure Cloud catalog');
+  } catch (e) {
+    add('FAIL', 'RunPod API (Secure Cloud catalog)', (e as Error).message.split('\n')[0]!);
+  }
+  add('WARN', 'RunPod reseller consent', "production use needs RunPod's written reseller consent: not checkable by code");
+}
 if (live.bull && cfg.akash.mode === 'fake') add('FAIL', 'Akash supply', 'AKASH_MODE=fake with BULL_MODE=http: simulated Akash offers would be paid real USDG (set AKASH_MODE=http with its keys, or off)');
 // the OFAC SDN wallet list (src/trust/ofac.ts) is the required screen; yente is an optional extra on top
 try {

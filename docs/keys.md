@@ -115,6 +115,28 @@ the report's `evidence`: the SDK's `get_evidence()` list (`[{ evidence, certific
 NVIDIA's tokens name each GPU by `ueid`, not by the `nvidia-smi` UUID, so the first verified evidence pins a
 node's ueids; different GPUs, or a later report without evidence, fail attestation.
 
+## RunPod Secure Cloud resale (off by default)
+
+> **Production use needs RunPod's written reseller consent.** Do not set `RUNPOD_ENABLED=true` on a
+> service that takes real USDG until Attesta has that consent in writing. Preflight cannot check it and
+> always prints a WARN row as a reminder.
+
+`RUNPOD_ENABLED=true` lists RunPod Secure Cloud H100 SXM and H200 capacity as one Attesta-operated provider
+(`prv_runpod`, trust class `aggregated`, 5% take), the same way as Akash. Buyers pay USDG through Bull to
+Attesta's RunPod settlement wallet; Attesta pays RunPod from its own account. Community Cloud and every
+other GPU type are never offered. Each panel seat re-reads the pod from RunPod (running, Secure Cloud,
+GPU type and count) before payments resume.
+
+| Setting | Where | Value |
+|---|---|---|
+| `RUNPOD_ENABLED` | `attesta`, `attesta-worker` | `true` to list RunPod capacity (default `false`) |
+| `RUNPOD_API_KEY` 🔒 | `attesta`, `attesta-worker`, every verifier seat | RunPod API key (pods read/write, catalog read). Seats without it vote RunPod pods down |
+| `RUNPOD_API_BASE` | same | optional; default `https://api.runpod.io` (REST v2) |
+| `RUNPOD_PAYOUT_ADDRESS` | `attesta`, `attesta-worker` | Attesta's RunPod settlement wallet; must differ from the treasury, executor and Akash wallets |
+| `RUNPOD_BOND_AGREEMENT_ID` | same | the account-level Bull performance bond posted from that wallet; capacity stays unlisted without it |
+| `RUNPOD_AGENT_KEY` 🔒 | same | 0x private key that signs RunPod pod attestations and meters |
+| `RUNPOD_PRICE_BUFFER_BPS` | same | on top of RunPod's Secure Cloud price; must be below 500 (default 400) |
+
 ## Checks
 
 - `npm run preflight` with the live variables: each signer shows `PASS <address> (turnkey)` or

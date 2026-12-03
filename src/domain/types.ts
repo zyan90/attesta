@@ -1,10 +1,10 @@
 export type Sku = 'H100' | 'H200';
 export type TrustClass = 'aggregated' | 'bonded_attested' | 'confidential';
-export type Source = 'direct' | 'akash';
+export type Source = 'direct' | 'akash' | 'runpod';
 
 export interface AttestationRecord {
   hash: string;
-  platform: 'gpu' | 'platform' | 'tdx' | 'sev_snp' | 'nvidia_cc' | 'akash_lease';
+  platform: 'gpu' | 'platform' | 'tdx' | 'sev_snp' | 'nvidia_cc' | 'akash_lease' | 'runpod_pod';
   measurement: string;
   nonce: string;
   at: number;
@@ -226,8 +226,10 @@ export interface Job {
   streams: StreamRef[];
   /** Akash adapter state when the job runs on resold Akash capacity. */
   akash?: import('../adapters/akash/adapter.ts').AkashJobState;
-  /** How the buyer reaches the workload (Akash: service URIs / forwarded ports). */
-  access?: { kind: 'akash'; provider: string; dseq: string; uris: string[]; forwarded_ports: Record<string, unknown> };
+  /** RunPod adapter state when the job runs on resold RunPod Secure Cloud capacity. */
+  runpod?: import('../adapters/runpod/adapter.ts').RunpodJobState;
+  /** How the buyer reaches the workload (Akash: service URIs / forwarded ports; RunPod: the pod's public ports). */
+  access?: { kind: 'akash'; provider: string; dseq: string; uris: string[]; forwarded_ports: Record<string, unknown> } | { kind: 'runpod'; pod_id: string; ports: { private: number; public: number; ip: string; type: string }[] };
   /** Last time the job's backend was confirmed live (aggregated supply; direct hosts use heartbeats). */
   lastLiveAt?: number;
   intervals: Interval[];

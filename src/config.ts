@@ -100,8 +100,26 @@ export interface AkashConfig {
   storageGi: number;
 }
 
+/** RunPod Secure Cloud resale (RUNPOD_ENABLED). Production use needs RunPod's written reseller consent. */
+export interface RunpodConfig {
+  /** off unless RUNPOD_ENABLED=true (then http); fake is for tests and local runs, set in code */
+  mode: 'off' | 'fake' | 'http';
+  apiBase: string;
+  apiKey: string;
+  payoutAddress: string; // Attesta's settlement wallet for RunPod-resold compute
+  bondAgreementId: string; // account-level Bull performance bond
+  agentKey: string; // signs RunPod pod attestations and meters
+  priceBufferBps: number; // on top of RunPod's Secure Cloud price; product rule: below 5% (< 500 bps)
+  defaultImage: string;
+  diskGb: number;
+  provisionTimeoutSeconds: number;
+  inventoryRefreshSeconds: number;
+  maxNodesPerShape: number;
+}
+
 export interface Config {
   akash: AkashConfig;
+  runpod: RunpodConfig;
   x402: import('./x402/routes.ts').X402Config;
   /** Free (unpaid) quotes and offer searches per client IP per minute. */
   freeRequestsPerMinute: number;
@@ -230,6 +248,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       cpuPerGpu: num(env.AKASH_CPU_PER_GPU, 8),
       memGiPerGpu: num(env.AKASH_MEM_GI_PER_GPU, 64),
       storageGi: num(env.AKASH_STORAGE_GI, 200),
+    },
+    runpod: {
+      mode: bool(env.RUNPOD_ENABLED, false) ? 'http' : 'off',
+      apiBase: str(env.RUNPOD_API_BASE, 'https://api.runpod.io'),
+      apiKey: str(env.RUNPOD_API_KEY, ''),
+      payoutAddress: str(env.RUNPOD_PAYOUT_ADDRESS, '0x0000000000000000000000000000000000002A70'),
+      bondAgreementId: str(env.RUNPOD_BOND_AGREEMENT_ID, ''),
+      agentKey: str(env.RUNPOD_AGENT_KEY, ''),
+      priceBufferBps: num(env.RUNPOD_PRICE_BUFFER_BPS, 400),
+      defaultImage: str(env.RUNPOD_DEFAULT_IMAGE, 'nvidia/cuda:12.4.1-base-ubuntu22.04'),
+      diskGb: num(env.RUNPOD_DISK_GB, 100),
+      provisionTimeoutSeconds: num(env.RUNPOD_PROVISION_TIMEOUT_SECONDS, 900),
+      inventoryRefreshSeconds: num(env.RUNPOD_INVENTORY_REFRESH_SECONDS, 60),
+      maxNodesPerShape: num(env.RUNPOD_MAX_NODES_PER_SHAPE, 4),
     },
     x402: {
       mode: mode('X402_MODE', env.X402_MODE, ['off', 'fake', 'http'], 'off'),
@@ -361,5 +393,7 @@ function validate(cfg: Config): Config {
   for (const [k, v] of Object.entries({ EXECUTOR_PRIVATE_KEY: cfg.executorPrivateKey, EXECUTOR_PREV_PRIVATE_KEY: cfg.executorPrevPrivateKey, X402_FACILITATOR_PRIVATE_KEY: cfg.x402.facilitatorKey, AKASH_AGENT_KEY: cfg.akash.agentKey })) {
     if (v && !key.test(v)) fail(`${k} must be a 0x private key (64 hex characters)`);
   }
+  if (cfg.runpod.agentKey && !key.test(cfg.runpod.agentKey)) fail('RUNPOD_AGENT_KEY must be a 0x private key (64 hex characters)');
+  if (cfg.runpod.mode === 'http' && !cfg.runpod.apiBase.startsWith('https://')) fail('RUNPOD_API_BASE must be an https URL');
   return cfg;
 }
