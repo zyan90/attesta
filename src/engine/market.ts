@@ -624,7 +624,7 @@ export class Market {
     let denials: string[] = [];
     let lineItems: Preview['lineItems'] = null;
     let maxExposure: Raw = 0n;
-    let summary = '';
+    let summary: string;
     let context: unknown;
 
     if (req.action === 'reserve' || req.action === 'launch') {

@@ -162,6 +162,7 @@ test('rotation: streams naming the old executor as arbiter are still paused (by 
     } as any;
     const oldSigner = new MockSigner(OLD_KEY);
     const newSigner = new MockSigner(NEW_KEY);
+    // eslint-disable-next-line prefer-const -- late binding: a callback created before this is assigned refers to it
     let ex!: ChainExecutor;
     const rpc = new FakeRpc(
       () => w.clock.now(),

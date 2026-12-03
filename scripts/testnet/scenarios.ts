@@ -12,7 +12,7 @@ import { privateKeyToAccount } from 'viem/accounts';
 import pg from 'pg';
 import { createClient } from '../../src/sdk/client.ts';
 import { signerFromKey } from '../../src/trust/signing.ts';
-import { X402, b64, createPaymentPayload, unb64, type PaymentRequired } from '../../src/x402/protocol.ts';
+import { b64, createPaymentPayload, unb64, type PaymentRequired } from '../../src/x402/protocol.ts';
 import { bpsOf, fromRaw, perSeconds, toRaw } from '../../src/lib/money.ts';
 
 const E = process.env;

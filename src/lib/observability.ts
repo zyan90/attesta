@@ -115,8 +115,14 @@ export class Observability {
       if (this.help.has(b)) lines.push(`# HELP ${b} ${this.help.get(b)}`);
       lines.push(`# TYPE ${b} ${type}`);
     };
-    for (const [k, v] of this.gauges) (header(k, 'gauge'), lines.push(`${k} ${v}`));
-    for (const [k, v] of this.counters) (header(k, 'counter'), lines.push(`${k} ${v}`));
+    for (const [k, v] of this.gauges) {
+      header(k, 'gauge');
+      lines.push(`${k} ${v}`);
+    }
+    for (const [k, v] of this.counters) {
+      header(k, 'counter');
+      lines.push(`${k} ${v}`);
+    }
     for (const [k, s] of this.summaries) {
       header(k, 'summary');
       const [b, l] = [base(k), k.includes('{') ? k.slice(k.indexOf('{')) : ''];
@@ -153,10 +159,16 @@ export class Observability {
     const body = `${JSON.stringify({ event_id: event.event_id, sent_at: event.timestamp })}\n${JSON.stringify({ type: 'event' })}\n${JSON.stringify(event)}\n`;
     return this.f(this.sentryUrl, { method: 'POST', headers: { 'content-type': 'application/x-sentry-envelope', 'x-sentry-auth': this.sentryAuth }, body, signal: AbortSignal.timeout(5_000) })
       .then((r) => {
-        if (!r.ok && !this.sentryWarned) (this.sentryWarned = true), this.log('warn', `sentry rejected an event (HTTP ${r.status})`);
+        if (!r.ok && !this.sentryWarned) {
+          this.sentryWarned = true;
+          this.log('warn', `sentry rejected an event (HTTP ${r.status})`);
+        }
       })
       .catch((err: Error) => {
-        if (!this.sentryWarned) (this.sentryWarned = true), this.log('warn', `sentry unreachable: ${err.message}`);
+        if (!this.sentryWarned) {
+          this.sentryWarned = true;
+          this.log('warn', `sentry unreachable: ${err.message}`);
+        }
       });
   }
 

@@ -37,6 +37,7 @@ export function ensureDbDir(dbPath: string) {
     throw new Error(
       `database directory ${dir} is not writable (${(e as NodeJS.ErrnoException).code ?? (e as Error).message}). ` +
         'On Railway, mount the volume at /app/data; if the volume is root-owned, set RAILWAY_RUN_UID=0 on the service (Railway docs: Volumes).',
+      { cause: e },
     );
   }
 }

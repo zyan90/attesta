@@ -16,7 +16,7 @@ import type { Market, Caller } from '../../engine/market.ts';
 import type { Job, Meter, Provider, ProviderNode, Sku } from '../../domain/types.ts';
 import { registerEvidenceVerifier, type AttestationReport } from '../../trust/attestation.ts';
 import { signerFromKey, type Signer } from '../../trust/signing.ts';
-import { AkashError, type AkashClient, type AkashDeployment, type AkashLease, type AkashProvider } from './client.ts';
+import { AkashError, type AkashClient, type AkashLease, type AkashProvider } from './client.ts';
 import { AKASH_GPU, buildSdl } from './sdl.ts';
 import { activeLease, isEligibleAkashProvider, verifyAkashLease } from './lease.ts';
 

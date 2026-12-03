@@ -195,7 +195,7 @@ export function derToRs(der: Buffer): { r: bigint; s: bigint } {
     throw new Error('kms: signature is not a DER ECDSA signature');
   };
   if (der[i++] !== 0x30) fail();
-  let len = der[i++]!;
+  const len = der[i++]!;
   if (len & 0x80) i += len & 0x7f; // long form length (not expected for 2 x 33 bytes)
   const int = () => {
     if (der[i++] !== 0x02) fail();
@@ -246,7 +246,9 @@ export class KmsSigner implements RemoteSigner {
     const hash = keccak256(serializeTransaction(unsigned));
     const out = await this.kms('Sign', { KeyId: this.keyId, Message: Buffer.from(hash.slice(2), 'hex').toString('base64'), MessageType: 'DIGEST', SigningAlgorithm: 'ECDSA_SHA_256' });
     if (typeof out?.Signature !== 'string') throw new Error('kms: Sign returned no Signature');
-    let { r, s } = derToRs(Buffer.from(out.Signature, 'base64'));
+    const sig = derToRs(Buffer.from(out.Signature, 'base64'));
+    const r = sig.r;
+    let s = sig.s;
     if (s > SECP256K1_N / 2n) s = SECP256K1_N - s; // Ethereum requires low-s
     const hex = (n: bigint) => `0x${n.toString(16).padStart(64, '0')}` as Hex;
     for (const yParity of [0, 1] as const) {

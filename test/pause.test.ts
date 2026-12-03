@@ -34,6 +34,7 @@ async function streamingJob(mineAfterMs: (s: Sent, copy: number) => number | nul
       return { ...s, pauseTransaction: s.pauseTransaction && { ...s.pauseTransaction, data: streamCalldata(LOCKED.bull.pauseSelector, id) } };
     },
   } as any;
+  // eslint-disable-next-line prefer-const -- late binding: a callback created before this is assigned refers to it
   let exec!: ChainExecutor;
   const rpc = new FakeRpc(
     () => w.clock.now(),

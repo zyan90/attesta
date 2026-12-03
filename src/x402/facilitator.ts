@@ -194,7 +194,7 @@ export class Facilitator {
     if (BigInt(a.witness.validAfter) > now) return no('invalid_exact_evm_payload_authorization_valid_after', payer);
     if (BigInt(a.deadline) <= now + 6n) return no('invalid_exact_evm_payload_authorization_valid_before', payer); // room to mine
     if (BigInt(a.deadline) > now + BigInt(req.maxTimeoutSeconds) + 60n) return no('invalid_exact_evm_payload_authorization_valid_before', payer);
-    let sigOk = false;
+    let sigOk: boolean;
     try {
       sigOk = await this.chain.verifySignature(p);
     } catch {

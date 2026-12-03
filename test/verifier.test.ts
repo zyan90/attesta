@@ -38,6 +38,7 @@ async function seats(clock: { now(): number }, opts: { skewMs?: number[]; keys?:
 
 /** A world whose panel is the three remote seats (they share the world's test clock). */
 async function remoteWorld(opts: { skewMs?: number[] } = {}) {
+  // eslint-disable-next-line prefer-const -- late binding: a callback created before this is assigned refers to it
   let w: World | undefined;
   const clock = { now: () => (w ? w.clock.now() : Date.UTC(2026, 10, 30, 12)) };
   const s = await seats(clock, opts);

@@ -47,7 +47,7 @@ export async function fetchOfacList(opts: { url?: string; fetch?: typeof fetch; 
   const url = opts.url ?? OFAC_SDN_URL;
   const f = opts.fetch ?? fetch;
   const tries = opts.tries ?? 3;
-  let body = '';
+  let body: string;
   for (let i = 1; ; i++) {
     try {
       // the OFAC service refuses requests without a User-Agent
