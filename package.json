@@ -12,6 +12,7 @@
     "start:worker": "node src/worker-main.ts",
     "demo": "node scripts/demo.ts",
     "e2e": "node scripts/e2e-local.ts",
+    "e2e:live": "node --test test/live-bull.e2e.test.ts",
     "akash:check": "node scripts/akash-check.ts",
     "x402:check": "node scripts/x402-check.ts",
     "preflight": "node scripts/preflight.ts",
