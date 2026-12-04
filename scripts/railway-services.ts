@@ -1,7 +1,7 @@
 // The Railway services of a live deployment and the variables each one needs (names only; values live in
 // Railway, secrets sealed). Used by `npm run preflight -- --railway` and mirrored in docs/railway.md.
 //
-//   attesta           API, public behind Cloudflare      node src/main.ts            railway.toml
+//   attesta           API, public behind Cloudflare      node src/main.ts            railway.api.toml
 //   attesta-worker    worker, private, opens no port     node src/worker-main.ts     railway.worker.toml
 //   attesta-indexer   Ponder index, private              Dockerfile.indexer          railway.indexer.toml
 //   verifier-0        Attesta's verifier seat, private   node daemons/verifier.ts    (same Dockerfile)
@@ -35,7 +35,7 @@ const MONEY: VarSpec[] = [
 export const RAILWAY_SERVICES: Record<RailwayService, { role: string; start: string; publicDomain: boolean; vars: VarSpec[] }> = {
   attesta: {
     role: 'API (REST, MCP, x402)',
-    start: 'node src/main.ts (Dockerfile, railway.toml)',
+    start: 'node src/main.ts (Dockerfile, railway.api.toml)',
     publicDomain: true,
     vars: [
       ...MONEY,
