@@ -12,6 +12,7 @@ import { ChainExecutor, FakeExecutor, type Executor } from './settlement/executo
 import { Panel, RemotePanel, type VerifierPanel } from './trust/panel.ts';
 import { isPrivateKey } from './trust/signing.ts';
 import { parseSignerSpec, signerFromSpec, type RemoteSigner } from './settlement/signerPort.ts';
+import { HotWalletSigner } from './settlement/hotWallet.ts';
 import { DenylistSource, LayeredSource, screenWallet } from './trust/screening.ts';
 import { YenteSource } from './trust/yente.ts';
 import { AnySource, OfacSource, ofacStatus, refreshOfacIfDue, requireFreshOfacList } from './trust/ofac.ts';
@@ -105,7 +106,19 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
   }
   if (cfg.verifierUrls.length && cfg.verifierUrls.length !== LOCKED.panel.size) throw new Error(`VERIFIER_URLS must list exactly ${LOCKED.panel.size} verifier services`);
   // production transaction signers (signerPort.ts): declared explicitly; env is the interim in-process key
-  const execSigner = httpBull ? liveSigner(cfg, 'BULL_MODE', 'EXECUTOR_SIGNER', cfg.executorSigner, cfg.executorPrivateKey, 'EXECUTOR_PRIVATE_KEY', 'the stream arbiter') : null;
+  // SIGNER_MODE=env: one hot wallet signs as the executor (capped and logged in hotWallet.ts); otherwise a vault
+  let storeRef: Store | undefined;
+  const hotLog = (m: string) => (opts.log ? opts.log(m) : console.log(m));
+  if (cfg.signerMode === 'env' && httpBull && !isPrivateKey(cfg.hotWalletPrivateKey)) throw new Error('SIGNER_MODE=env requires HOT_WALLET_PRIVATE_KEY (0x + 64 hex characters)');
+  if (cfg.signerMode === 'env' && !(/^\d+(\.\d{1,6})?$/.test(cfg.hotWalletMaxUsdg) && Number(cfg.hotWalletMaxUsdg) > 0)) throw new Error('HOT_WALLET_MAX_USDG must be a positive USDG amount');
+  if (cfg.signerMode === 'env' && httpX402 && parseSignerSpec('X402_FACILITATOR_SIGNER', cfg.x402.facilitatorSigner)?.kind !== 'turnkey' && parseSignerSpec('X402_FACILITATOR_SIGNER', cfg.x402.facilitatorSigner)?.kind !== 'aws-kms') {
+    throw new Error('SIGNER_MODE=env runs one hot wallet as the executor only: keep X402_MODE off (or give X402_FACILITATOR_SIGNER its own vault signer), since one key cannot run two nonce sequences');
+  }
+  const execSigner = !httpBull
+    ? null
+    : cfg.signerMode === 'env'
+      ? new HotWalletSigner(cfg.hotWalletPrivateKey, { maxUsdg: cfg.hotWalletMaxUsdg, store: () => storeRef!, clock, log: hotLog, pins: { usdg: LOCKED.usdg, stream: LOCKED.bull.stream, createStreamSelector: LOCKED.bull.createStreamSelector } })
+      : liveSigner(cfg, 'BULL_MODE', 'EXECUTOR_SIGNER', cfg.executorSigner, cfg.executorPrivateKey, 'EXECUTOR_PRIVATE_KEY', 'the stream arbiter');
   const prevSigner = httpBull && cfg.executorSignerPrev ? liveSigner(cfg, 'BULL_MODE', 'EXECUTOR_SIGNER_PREV', cfg.executorSignerPrev, cfg.executorPrevPrivateKey, 'EXECUTOR_PREV_PRIVATE_KEY', 'the previous arbiter, kept for in-flight streams') : null;
   const facSigner = httpX402 ? liveSigner(cfg, 'X402_MODE', 'X402_FACILITATOR_SIGNER', cfg.x402.facilitatorSigner, cfg.x402.facilitatorKey, 'X402_FACILITATOR_PRIVATE_KEY', 'pays settlement gas') : null;
   if ((httpBull || httpX402) && zeroAddr(cfg.treasuryAddress)) throw new Error(`TREASURY_ADDRESS must be a real, non-zero wallet when ${httpBull ? 'BULL_MODE' : 'X402_MODE'}=http`);
@@ -146,6 +159,7 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
   }
   // an explicit store or dbPath (tests, scripts) wins; otherwise Postgres when configured, else the local SQLite file
   const store: Store = opts.store ? opts.store : opts.dbPath !== undefined ? openStore({ sqlitePath: opts.dbPath }) : openStore({ ...(cfg.databaseUrl ? { databaseUrl: cfg.databaseUrl } : {}), sqlitePath: cfg.dbPath });
+  storeRef = store;
   // wallet screening: SANCTIONS_DENYLIST + the stored OFAC SDN wallet list (hard blocks, required fresh in live
   // modes: a missing or stale list fails every check closed), then yente when configured (optional)
   const liveMoney = httpBull || httpX402;

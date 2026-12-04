@@ -1391,7 +1391,7 @@ export class Market {
         return;
       }
       // returns once the RPC accepted the tx; the confirmer reports mined / late / not mined in 15 s
-      const tx = await this.d.executor.pause(s.streamId);
+      const tx = await this.d.executor.pause(s.streamId, job.id);
       s.status = 'paused';
       this.d.store.audit('executor', 'stream.pause', job.id, { stream: s.streamId, why, tx });
     } catch (e) {
@@ -1402,7 +1402,7 @@ export class Market {
   }
   private async resumeStream(job: Job, s: StreamRef) {
     if (!s.streamId || s.status !== 'paused') return;
-    await this.d.executor.resume(s.streamId);
+    await this.d.executor.resume(s.streamId, job.id);
     s.status = 'active';
     this.d.store.audit('executor', 'stream.resume', job.id, { stream: s.streamId });
     // A paused stream's clock stopped, so its interval now ends later: recompute the window from

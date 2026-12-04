@@ -27,6 +27,8 @@ export interface TxRequest {
   gas: bigint;
   fees: TxFees;
   chainId: number;
+  /** what the transaction is for, and the job it belongs to (logged by the hot wallet; never signed) */
+  meta?: { purpose: string; jobId?: string | null };
 }
 
 export interface RemoteSigner {

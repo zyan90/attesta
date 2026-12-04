@@ -20,8 +20,8 @@ import { restrictSigner, type RemoteSigner } from './signerPort.ts';
 export interface Executor {
   address: string;
   /** Broadcast a pause; resolves with the tx hash once the RPC has accepted it (not mined). */
-  pause(streamId: string): Promise<string>;
-  resume(streamId: string): Promise<string>;
+  pause(streamId: string, jobId?: string): Promise<string>;
+  resume(streamId: string, jobId?: string): Promise<string>;
   /** Mined / failed / late results for broadcast pauses (chain executors only). */
   onOutcome?(cb: (o: TxOutcome) => void): void;
   /** A pause for this stream is broadcast and not yet mined. */
@@ -161,8 +161,8 @@ export class ChainExecutor implements Executor {
   }
 
   /** Sign at a reserved nonce, record the raw tx (write-ahead), then broadcast. Value is always 0. */
-  private async signAndSend(signer: RemoteSigner, nonce: number, u: Unsigned, fees: Fees): Promise<string> {
-    const raw = await signer.signTransaction({ to: u.to, data: u.data, value: 0n, nonce, gas: u.gas, fees, chainId: this.rpc.chainId });
+  private async signAndSend(signer: RemoteSigner, nonce: number, u: Unsigned, fees: Fees, meta?: { purpose: string; jobId?: string | null }): Promise<string> {
+    const raw = await signer.signTransaction({ to: u.to, data: u.data, value: 0n, nonce, gas: u.gas, fees, chainId: this.rpc.chainId, ...(meta ? { meta } : {}) });
     const hash = keccak256(raw as Hex);
     const ledger = this.ledger(signer.address);
     ledger.signed(nonce, raw, hash);
@@ -171,22 +171,22 @@ export class ChainExecutor implements Executor {
     return accepted || hash;
   }
 
-  private async broadcast(signer: RemoteSigner, purpose: string, tx: BullTx): Promise<{ nonce: number; hash: string; fees: Fees }> {
+  private async broadcast(signer: RemoteSigner, purpose: string, tx: BullTx, jobId?: string): Promise<{ nonce: number; hash: string; fees: Fees }> {
     const gas = ((await this.rpc.estimateGas({ from: signer.address, to: tx.to, data: tx.data })) * 12n) / 10n;
     const fees = await this.rpc.fees();
     const nonce = await this.ledger(signer.address).reserve(purpose, () => this.rpc.pendingNonce(signer.address));
     const u = { to: tx.to, data: tx.data, gas };
     this.txs.set(`${signer.address.toLowerCase()}:${nonce}`, u);
-    const hash = await this.signAndSend(signer, nonce, u, fees);
+    const hash = await this.signAndSend(signer, nonce, u, fees, { purpose, jobId: jobId ?? null });
     return { nonce, hash, fees };
   }
 
-  async pause(id: string): Promise<string> {
+  async pause(id: string, jobId?: string): Promise<string> {
     const inflight = this.confirmer.inFlight(id, 'pause');
     if (inflight) return inflight.hashes.at(-1)!; // already on its way: never queue a second pause behind it
     const c = await this.checked(id, 'pauseTransaction');
     if (!c) return 'noop';
-    const { nonce, hash, fees } = await this.broadcast(c.signer, `pause:${id}`, c.tx);
+    const { nonce, hash, fees } = await this.broadcast(c.signer, `pause:${id}`, c.tx, jobId);
     const now = this.clock.now();
     const t: Tracked = { kind: 'pause', streamId: id, from: c.signer.address, nonce, fees, hashes: [hash], firstSentAt: now, lastSentAt: now, deadlineMissed: false };
     this.confirmer.track(t);
@@ -194,10 +194,10 @@ export class ChainExecutor implements Executor {
   }
 
   /** Resume is not time-critical (nothing vests while paused): wait for the receipt as before. */
-  async resume(id: string): Promise<string> {
+  async resume(id: string, jobId?: string): Promise<string> {
     const c = await this.checked(id, 'resumeTransaction');
     if (!c) return 'noop';
-    const { nonce, hash } = await this.broadcast(c.signer, `resume:${id}`, c.tx);
+    const { nonce, hash } = await this.broadcast(c.signer, `resume:${id}`, c.tx, jobId);
     const until = Date.now() + 60_000;
     for (;;) {
       const r = await this.rpc.receipt(hash);
@@ -243,7 +243,7 @@ export class ChainExecutor implements Executor {
         }
         const u = { to: signer.address, data: '0x', gas: 21_000n };
         this.txs.set(`${signer.address.toLowerCase()}:${e.nonce}`, u);
-        await this.signAndSend(signer, e.nonce, u, await this.rpc.fees());
+        await this.signAndSend(signer, e.nonce, u, await this.rpc.fees(), { purpose: `fill:${e.purpose}` });
         ledger.mark(e.nonce, 'replaced_gap');
         log(`[executor] nonce ${e.nonce} was reserved but never signed (${e.purpose}): filled with a 0-value self-transfer`);
       }

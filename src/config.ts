@@ -188,6 +188,13 @@ export interface Config {
   kmsEndpoint: string;
   /** ALLOW_ENV_SIGNER: an in-process key signer in http modes, on testnet only. */
   allowEnvSigner: boolean;
+  /**
+   * SIGNER_MODE: vault (default; EXECUTOR_SIGNER is turnkey:/aws-kms:) or env (one hot wallet,
+   * HOT_WALLET_PRIVATE_KEY, signs as the executor in live mode, capped by HOT_WALLET_MAX_USDG per 24 h).
+   */
+  signerMode: 'vault' | 'env';
+  hotWalletPrivateKey: string;
+  hotWalletMaxUsdg: string;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -290,6 +297,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     awsSessionToken: str(env.AWS_SESSION_TOKEN, ''),
     kmsEndpoint: str(env.KMS_ENDPOINT, ''),
     allowEnvSigner: bool(env.ALLOW_ENV_SIGNER, false),
+    signerMode: mode('SIGNER_MODE', env.SIGNER_MODE, ['vault', 'env'], 'vault'),
+    hotWalletPrivateKey: str(env.HOT_WALLET_PRIVATE_KEY, ''),
+    hotWalletMaxUsdg: str(env.HOT_WALLET_MAX_USDG, '500'),
   };
   return validate(cfg);
 }
