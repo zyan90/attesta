@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createPublicClient, formatEther, http, type Hex } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
-import { LOCKED, NETWORK, loadConfig } from '../src/config.ts';
+import { LOCKED, NETWORK, enabledTrustClasses, loadConfig } from '../src/config.ts';
 import { fetchOfacList } from '../src/trust/ofac.ts';
 import { checkUsdgImplementation, viemUsdgReader } from '../src/settlement/usdg.ts';
 import { HttpBull, trustPinDrift } from '../src/settlement/bull.ts';
@@ -203,6 +203,9 @@ if (live.x402) {
   if (fa.kind === 'env' && fa.addr) add('WARN', 'x402 facilitator signer', 'X402_FACILITATOR_SIGNER=env with ALLOW_ENV_SIGNER=true: the key is in process memory (testnet only)');
   if (fa.addr) roles.facilitator = fa.addr;
 }
+// launch supply is Akash: with direct providers off, live Bull without real Akash would list nothing
+if (live.bull && cfg.akash.mode !== 'http' && !cfg.directProvidersEnabled) add('FAIL', 'launch supply', `AKASH_MODE=${cfg.akash.mode} with DIRECT_PROVIDERS_ENABLED=false: nothing can be booked (set AKASH_MODE=http with AKASH_PAYOUT_ADDRESS and its keys)`);
+if (live.bull) add('PASS', 'launch tiers', `open: ${enabledTrustClasses(cfg).join(', ')}${cfg.directProvidersEnabled ? '' : ' (direct providers off)'}${cfg.confidentialEnabled ? '' : ', confidential off'}`);
 if (live.akash) {
   const ok = isAddress(cfg.akash.payoutAddress) && !placeholder(cfg.akash.payoutAddress);
   add(ok ? 'PASS' : 'FAIL', 'Akash settlement wallet', ok ? cfg.akash.payoutAddress : 'AKASH_PAYOUT_ADDRESS missing');

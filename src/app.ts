@@ -201,11 +201,13 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
     if (cfg.akash.mode === 'http') {
       if (!cfg.akash.apiKey) throw new Error('AKASH_API_KEY is required when AKASH_MODE=http');
       if (!(cfg.akash.actUsd && cfg.akash.actUsd > 0)) throw new Error('AKASH_ACT_USD (USD per ACT) is required when AKASH_MODE=http');
-      if (/^0x0{30,}/i.test(cfg.akash.payoutAddress)) throw new Error('AKASH_PAYOUT_ADDRESS must be set when AKASH_MODE=http');
+      if (!isAddress(cfg.akash.payoutAddress) || /^0x0{30,}/i.test(cfg.akash.payoutAddress)) throw new Error('AKASH_PAYOUT_ADDRESS must be set to a real wallet when AKASH_MODE=http');
       client = new HttpAkash(cfg.akash.apiBase, cfg.akash.apiKey);
     } else {
       fakeAkash = new FakeAkash(clock);
       client = fakeAkash;
+      // simulated Akash only (it can never run with BULL_MODE=http): a fixed stand-in settlement wallet
+      if (!cfg.akash.payoutAddress) cfg.akash.payoutAddress = '0x000000000000000000000000000000000000A4A5';
       if (!cfg.akash.actUsd) cfg.akash.actUsd = 1;
     }
     akash = new AkashAdapter(market, client, cfg.akash);
