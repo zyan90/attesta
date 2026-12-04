@@ -185,6 +185,49 @@ railway ssh -- node scripts/migrate-sqlite.ts --from /app/data/attesta.db
 
 then detach the volume.
 
+## Akash bond (`AKASH_BOND_AGREEMENT_ID`)
+
+Akash capacity is resold under one account-level Bull performance bond, paid from `AKASH_PAYOUT_ADDRESS`.
+`npm run akash:bond` prepares and checks it. It runs on any computer with the repo checked out, needs no
+Railway variables, and never holds, reads or prints a private key, signs or sends anything.
+
+1. Build the two transactions:
+
+   ```
+   npm run akash:bond -- --treasury <TREASURY_ADDRESS> --payout <AKASH_PAYOUT_ADDRESS> --amount <USDG> --expiry-hours 200
+   ```
+
+   `--executor` defaults to 0x6498389AE5307bFd386c81B981893389D53c37f2. The three addresses must be
+   different, and `--expiry-hours` must be at least 200. The script asks Bull for an unsigned
+   `performance_bond` (payer = payout, payee = treasury, arbiter = executor) and refuses to print anything
+   unless:
+   - both steps are on chain 4663 and sent from the payout address
+   - the approve is on USDG, to the pinned Agreements contract, for no more than the bond
+   - `createAgreement` (0x8952f925) goes to the pinned Agreements contract and decodes to the treasury,
+     USDG, the exact amount, an expiry about `--expiry-hours` from now, and one attest condition by the
+     executor
+   - the ETH value is exactly Bull's fee, at most 0.02 ETH
+2. In a browser where the payout wallet is installed, open the console on any page, paste the printed
+   snippet and press Enter, within the hour Bull's fee quote is valid. The snippet:
+   - stops unless the connected account is the payout address
+   - switches to chain 4663
+   - sends the approve, then `createAgreement`, waiting for each receipt
+   - prints the agreement id from the `AgreementCreated` log, the two transaction hashes, and the
+     https://www.bull.family/agreement/<id> link
+3. Check it, then set `AKASH_BOND_AGREEMENT_ID` to the id:
+
+   ```
+   npm run akash:bond -- --check <agreementId> --treasury <TREASURY_ADDRESS> --payout <AKASH_PAYOUT_ADDRESS> [--min-amount <USDG>]
+   ```
+
+   This runs the API's bond checks against Bull's `GET /api/v1/agreements/{id}` and prints PASS or FAIL
+   with the reasons. It checks that:
+   - the payer is the payout address and the payee is the treasury
+   - the asset is USDG and the amount is at least `--min-amount` (default 0)
+   - the bond is not released, refunded or expired
+   - it expires more than 7 days from now
+   - it has an attest condition by the executor
+
 ## Before going live
 
 Run `npm run preflight` with the production variables (for example `railway run npm run preflight`, or
