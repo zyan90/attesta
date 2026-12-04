@@ -310,7 +310,10 @@ else if (cfg.trustedEdge !== 'cloudflare') add(gate, 'trusted edge', 'TRUSTED_ED
 else {
   // behind Railway the TCP peer is Railway's proxy, never Cloudflare: the platform's client-IP header is needed
   const onRailway = !!(process.env.RAILWAY_PROJECT_ID || process.env.RAILWAY_ENVIRONMENT_NAME);
-  if (onRailway && !cfg.edgeClientIpHeader) add(gate, 'trusted edge', "on Railway the TCP peer is Railway's proxy: set EDGE_CLIENT_IP_HEADER=x-real-ip, or no request will look like Cloudflare");
+  if (cfg.edgeSharedSecret) add('PASS', 'trusted edge', `cloudflare; verified by the shared-secret header ${cfg.edgeSecretHeader} (EDGE_SHARED_SECRET set)`);
+  else if (onRailway && !cfg.edgeClientIpHeader) add(gate, 'trusted edge', "on Railway the TCP peer is Railway's proxy: set EDGE_CLIENT_IP_HEADER=x-real-ip, or no request will look like Cloudflare");
+  // behind Cloudflare, Railway's x-real-ip is the end client's IP, so the IP-range check refuses every request
+  else if (onRailway) add('WARN', 'trusted edge', `only the Cloudflare IP-range check is in use, but on Railway ${cfg.edgeClientIpHeader} is the end client's IP, not Cloudflare's: set EDGE_SHARED_SECRET and a Cloudflare Transform Rule that adds it as ${cfg.edgeSecretHeader}`);
   else add('PASS', 'trusted edge', `cloudflare; connecting IP from ${cfg.edgeClientIpHeader || 'the TCP peer'}`);
   if (cfg.edgeClientIpHeader) add('WARN', 'client IP header', `${cfg.edgeClientIpHeader} is trusted as the connecting IP: confirm the platform proxy overwrites a client-sent value (Railway docs do not say)`);
   try {

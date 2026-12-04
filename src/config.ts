@@ -171,6 +171,12 @@ export interface Config {
   /** Header the hosting platform's proxy sets to the connecting IP (Railway: x-real-ip); empty = TCP peer. */
   edgeClientIpHeader: string;
   /**
+   * EDGE_SHARED_SECRET: when set, a request came through Cloudflare only if it carries this value in the
+   * EDGE_SECRET_HEADER header (added by a Cloudflare Transform Rule). Empty = Cloudflare IP-range check.
+   */
+  edgeSharedSecret: string;
+  edgeSecretHeader: string;
+  /**
    * TESTNET_LOCAL_UNTRUSTED_EDGE: a local run on CHAIN_NETWORK=robinhood-testnet without Cloudflare in front.
    * Lifts the TRUSTED_EDGE=cloudflare requirement and the "unknown country is blocked" rule. Refused on mainnet.
    */
@@ -279,6 +285,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     sanctionsListMaxAgeHours: num(env.SANCTIONS_LIST_MAX_AGE_HOURS, 168),
     trustedEdge: mode('TRUSTED_EDGE', env.TRUSTED_EDGE, ['cloudflare', 'none'], 'none'),
     edgeClientIpHeader: str(env.EDGE_CLIENT_IP_HEADER, '').toLowerCase(),
+    edgeSharedSecret: str(env.EDGE_SHARED_SECRET, ''),
+    edgeSecretHeader: str(env.EDGE_SECRET_HEADER, 'x-attesta-edge').toLowerCase(),
     testnetUntrustedEdge: bool(env.TESTNET_LOCAL_UNTRUSTED_EDGE, false),
     turnkeyApiPublicKey: str(env.TURNKEY_API_PUBLIC_KEY, ''),
     turnkeyApiPrivateKey: str(env.TURNKEY_API_PRIVATE_KEY, ''),
@@ -317,6 +325,8 @@ function validate(cfg: Config): Config {
   if (cfg.allowEnvSigner && !NETWORK.testnet) fail('ALLOW_ENV_SIGNER is for CHAIN_NETWORK=robinhood-testnet only; mainnet signs through Turnkey or AWS KMS');
   if (cfg.testnetUntrustedEdge && !NETWORK.testnet) fail('TESTNET_LOCAL_UNTRUSTED_EDGE is for local runs on CHAIN_NETWORK=robinhood-testnet only; never on mainnet');
   if (cfg.edgeClientIpHeader && !/^[a-z0-9-]+$/.test(cfg.edgeClientIpHeader)) fail('EDGE_CLIENT_IP_HEADER must be a header name such as x-real-ip');
+  if (cfg.edgeSharedSecret && cfg.edgeSharedSecret.length < 32) fail('EDGE_SHARED_SECRET must be at least 32 characters');
+  if (!/^[a-z0-9-]+$/.test(cfg.edgeSecretHeader)) fail('EDGE_SECRET_HEADER must be a header name such as x-attesta-edge');
   if (cfg.databaseUrl && !/^postgres(ql)?:\/\/\S+$/.test(cfg.databaseUrl)) fail('DATABASE_URL must be a postgres:// or postgresql:// URL');
   if (cfg.indexerUrl && !/^https?:\/\/\S+$/.test(cfg.indexerUrl)) fail('INDEXER_URL must be an http(s) URL');
   if (!Number.isFinite(cfg.indexerMaxLagSeconds) || cfg.indexerMaxLagSeconds < 1 || cfg.indexerMaxLagSeconds > 3600) fail('INDEXER_MAX_LAG_SECONDS must be 1-3600');

@@ -5,8 +5,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { AppError, bad, conflict, sha256 } from '../lib/util.ts';
 import type { Market, Caller } from '../engine/market.ts';
 import type { Preview } from '../domain/types.ts';
-import { clientIp, connectingIp, requestCountry } from '../trust/screening.ts';
-import { isCloudflareIp } from '../trust/cloudflare-ips.ts';
+import { clientIp, connectingIp, requestCountry, viaCloudflare } from '../trust/screening.ts';
 import { handleMcp } from '../mcp/server.ts';
 import type { FakeBull } from '../settlement/fakeBull.ts';
 import type { X402Routes } from '../x402/routes.ts';
@@ -111,7 +110,7 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
       time_utc: utcMs(m.now),
       bullMode: m.d.cfg.bullMode,
       chainId: LOCKED.chainId,
-      edge: { trusted: m.d.cfg.trustedEdge, client_ip_from: m.d.cfg.edgeClientIpHeader || 'tcp_peer', client_ip: ip, via_cloudflare: isCloudflareIp(ip), country: requestCountry(req, m.d.cfg.trustedEdge, m.d.cfg.edgeClientIpHeader) },
+      edge: { trusted: m.d.cfg.trustedEdge, client_ip_from: m.d.cfg.edgeClientIpHeader || 'tcp_peer', client_ip: ip, via_cloudflare: viaCloudflare(req, m.d.cfg.edgeClientIpHeader, m.d.cfg), country: requestCountry(req, m.d.cfg.trustedEdge, m.d.cfg.edgeClientIpHeader, m.d.cfg) },
     };
   });
   add('GET', '/v1/skus', () => ({ skus: m.skus() }));
@@ -184,8 +183,10 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
       res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
       res.end(JSON.stringify(payload, (_k, v) => (typeof v === 'bigint' ? v.toString() : v)));
     };
+    // checked first on every request: with EDGE_SHARED_SECRET set this also strips the secret header
+    const fromCloudflare = viaCloudflare(req, m.d.cfg.edgeClientIpHeader, m.d.cfg);
     try {
-      if (cloudflareOnly(m.d.cfg) && url.pathname !== '/v1/health' && url.pathname !== '/metrics' && !isCloudflareIp(connectingIp(req, m.d.cfg.edgeClientIpHeader))) {
+      if (cloudflareOnly(m.d.cfg) && url.pathname !== '/v1/health' && url.pathname !== '/metrics' && !fromCloudflare) {
         return send(403, { error: { code: 'direct_access_refused', message: 'requests must come through Cloudflare' } });
       }
       // CORS: requests without an Origin (servers, agents, curl) are not affected; a browser origin
@@ -218,7 +219,7 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
         throw bad('bad_json', 'request body is not valid JSON');
       }
       const freeTier = () => {
-        if (!limiter.allow(clientIp(req, m.d.cfg.trustedEdge, m.d.cfg.edgeClientIpHeader))) throw new AppError(429, 'rate_limited', `free requests are limited to ${m.d.cfg.freeRequestsPerMinute}/minute${x402 ? '; POST /x402/v1/quotes is pay-per-call and unlimited' : ''}`);
+        if (!limiter.allow(clientIp(req, m.d.cfg.trustedEdge, m.d.cfg.edgeClientIpHeader, m.d.cfg))) throw new AppError(429, 'rate_limited', `free requests are limited to ${m.d.cfg.freeRequestsPerMinute}/minute${x402 ? '; POST /x402/v1/quotes is pay-per-call and unlimited' : ''}`);
       };
       if (url.pathname === '/mcp') return await handleMcp(m, req, res, body, freeTier);
       if (x402 && url.pathname.startsWith('/x402/') && (await x402.handle(req, res, url, body))) return;
@@ -235,10 +236,10 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
         throw bad('bad_path', 'malformed path');
       }
       // per end client: behind Railway/Cloudflare the TCP peer is a shared proxy, never the client
-      if (route.limited && !limiter.allow(clientIp(req, m.d.cfg.trustedEdge, m.d.cfg.edgeClientIpHeader))) {
+      if (route.limited && !limiter.allow(clientIp(req, m.d.cfg.trustedEdge, m.d.cfg.edgeClientIpHeader, m.d.cfg))) {
         return send(429, { error: { code: 'rate_limited', message: `free requests are limited to ${m.d.cfg.freeRequestsPerMinute}/minute${x402 ? '; POST /x402/v1/quotes is pay-per-call and unlimited' : ''}` } });
       }
-      const caller = () => ({ key: m.authenticate(bearer(req)), country: requestCountry(req, m.d.cfg.trustedEdge, m.d.cfg.edgeClientIpHeader) });
+      const caller = () => ({ key: m.authenticate(bearer(req)), country: requestCountry(req, m.d.cfg.trustedEdge, m.d.cfg.edgeClientIpHeader, m.d.cfg) });
       let idemKey: string | null = null;
       if (route.idem) {
         const k = req.headers['idempotency-key'];
