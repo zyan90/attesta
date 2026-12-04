@@ -7,6 +7,7 @@
 // Order per request: validate and prepare (no money moves) -> verify payment -> settle on chain ->
 // fulfil. A request that cannot be fulfilled fails before the buyer pays.
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { LOCKED } from '../config.ts';
 import { toRaw } from '../lib/money.ts';
 import { AppError, bad } from '../lib/util.ts';
 import type { Market } from '../engine/market.ts';
@@ -54,7 +55,7 @@ export class X402Routes {
         method: 'POST',
         path: '/x402/v1/quotes',
         priceUsdg: () => cfg.quotePriceUsdg,
-        description: 'Attesta: bind a 60-second quote for attested H100/H200 GPU time, paid in USDG',
+        description: `Attesta: bind a 60-second quote for attested ${LOCKED.skus.join('/')} GPU time, paid in USDG`,
         bazaar: { body: { sku: 'H100', gpus: 1, trust_class: 'bonded_attested', hours: 6 }, output: { quote_id: 'qt_…', line_items: { totalUsdg: '12.36' }, max_exposure_usdg: '0.515' } },
         prepare: async (body, mk) => {
           const q = mk.createQuote(body ?? {});

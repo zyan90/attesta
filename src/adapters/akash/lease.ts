@@ -38,7 +38,7 @@ export async function verifyAkashLease(r: AttestationReport, client: AkashClient
   if (!lease) return { ok: false, reason: 'Akash lease is not active' };
   if (lease.id.provider !== ev.provider) return { ok: false, reason: 'lease provider differs from evidence' };
   if (!isEligibleOwner(lease.id.provider)) return { ok: false, reason: 'lease provider is not on the audited allowlist' };
-  const want = AKASH_GPU[ev.sku].model;
+  const want = AKASH_GPU[ev.sku]!.model;
   const found = (lease.detectedGpus?.services ?? []).flatMap((s) => s.gpus).filter((g) => g.model === want).reduce((n, g) => n + g.count, 0);
   if (found < ev.gpus || r.gpu_uuids.length !== ev.gpus) return { ok: false, reason: `Akash detected ${found} x ${want}, expected ${ev.gpus}` };
   return { ok: true };

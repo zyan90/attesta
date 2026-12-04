@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createPublicClient, formatEther, http, type Hex } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
-import { LOCKED, NETWORK, loadConfig } from '../src/config.ts';
+import { LOCKED, NETWORK, TEST_SKU_ENABLED, loadConfig } from '../src/config.ts';
 import { fetchOfacList } from '../src/trust/ofac.ts';
 import { checkUsdgImplementation, viemUsdgReader } from '../src/settlement/usdg.ts';
 import { HttpBull, trustPinDrift } from '../src/settlement/bull.ts';
@@ -268,6 +268,7 @@ if (live.bull) {
 }
 
 // ---------------------------------------------------------------- Akash
+if (TEST_SKU_ENABLED) add('WARN', 'test GPU', 'test GPU RTX4090 enabled (ENABLE_TEST_SKU=1): it is listed and sold next to H100/H200; unset it for production');
 if (live.akash) {
   add(cfg.akash.actUsd ? 'PASS' : 'FAIL', 'AKASH_ACT_USD', cfg.akash.actUsd ? `${cfg.akash.actUsd} USD per ACT — confirm against Akash before going live` : 'missing');
   add(cfg.akash.bondAgreementId ? 'PASS' : 'FAIL', 'Akash account-level bond', cfg.akash.bondAgreementId || 'AKASH_BOND_AGREEMENT_ID missing (Bull performance_bond from AKASH_PAYOUT_ADDRESS)');

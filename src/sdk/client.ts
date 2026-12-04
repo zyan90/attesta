@@ -1,5 +1,8 @@
 // @attesta/sdk — thin typed client for the REST API. It never sends a transaction: launch,
 // extend and close return Bull transactions for your wallet (or session key) to sign.
+/** GPU products. RTX4090 is a test GPU the server accepts only when it runs with ENABLE_TEST_SKU=1. */
+export type Sku = 'H100' | 'H200' | 'RTX4090';
+
 export interface ClientOptions {
   baseUrl: string;
   apiKey?: string;
@@ -83,7 +86,7 @@ export function createClient(opts: ClientOptions) {
     setApiKey: (k: string) => void (apiKey = k),
     x402: {
       /** Paid quote (no account, unlimited). */
-      quote: (req: { sku: 'H100' | 'H200'; gpus: number; trust_class: string; hours?: number; cap_usdg?: string }, signer: X402Signer, maxUsdg?: string) => x402Post('/x402/v1/quotes', req, signer, maxUsdg),
+      quote: (req: { sku: Sku; gpus: number; trust_class: string; hours?: number; cap_usdg?: string }, signer: X402Signer, maxUsdg?: string) => x402Post('/x402/v1/quotes', req, signer, maxUsdg),
       /** Paid 5-minute hold of a quote's GPUs for the signer's wallet. Launch later with reserve_id. */
       hold: (quote_id: string, signer: X402Signer, maxUsdg?: string) => x402Post('/x402/v1/holds', { quote_id }, signer, maxUsdg),
       discovery: () => call('GET', '/x402/discovery/resources'),
@@ -99,7 +102,7 @@ export function createClient(opts: ClientOptions) {
     },
     skus: { list: () => call('GET', '/v1/skus') },
     offers: { search: (q: Record<string, unknown> = {}) => call('GET', `/v1/offers${qs(q)}`) },
-    quotes: { create: (req: { sku: 'H100' | 'H200'; gpus: number; trust_class: string; hours?: number; cap_usdg?: string; region?: string; offer_id?: string }) => call('POST', '/v1/quotes', req) },
+    quotes: { create: (req: { sku: Sku; gpus: number; trust_class: string; hours?: number; cap_usdg?: string; region?: string; offer_id?: string }) => call('POST', '/v1/quotes', req) },
     spend: { preview: (req: { action: 'reserve' | 'launch' | 'extend' | 'close'; quote_id?: string; job_id?: string; extra_hours?: number }) => call('POST', '/v1/spend/preview', req, true) },
     jobs: {
       reserve: (preview_id: string, quote_id: string) => call('POST', '/v1/jobs/reserve', { preview_id, quote_id }, true),

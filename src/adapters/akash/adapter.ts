@@ -17,7 +17,7 @@ import type { Job, Meter, Provider, ProviderNode, Sku } from '../../domain/types
 import { registerEvidenceVerifier, type AttestationReport } from '../../trust/attestation.ts';
 import { signerFromKey, type Signer } from '../../trust/signing.ts';
 import { AkashError, type AkashClient, type AkashDeployment, type AkashLease, type AkashProvider } from './client.ts';
-import { AKASH_GPU, buildSdl } from './sdl.ts';
+import { AKASH_GPU, akashResources, buildSdl } from './sdl.ts';
 import { activeLease, isEligibleAkashProvider, verifyAkashLease } from './lease.ts';
 
 export const AKASH_PROVIDER_ID = 'prv_akash';
@@ -102,7 +102,8 @@ export class AkashAdapter {
       this.eligible = provs.filter((p) => this.isEligible(p));
       const nodes: ProviderNode[] = [];
       for (const sku of LOCKED.skus as readonly Sku[]) {
-        const g = AKASH_GPU[sku];
+        const g = AKASH_GPU[sku]!;
+        const perNode = akashResources(sku, this.cfg).maxGpusPerNode;
         const price = prices.find((x) => x.vendor === 'nvidia' && x.model === g.model);
         const avail = this.eligible.filter((p) => p.gpuModels.some((m) => m.model === g.model)).map((p) => p.stats.gpu.available);
         if (!price || !avail.length) continue;
@@ -111,7 +112,7 @@ export class AkashAdapter {
         const most = Math.max(...avail);
         const total = avail.reduce((a, b) => a + b, 0);
         for (const gpus of SHAPES) {
-          if (gpus > most) continue;
+          if (gpus > most || gpus > perNode) continue;
           const k = Math.min(this.cfg.maxNodesPerShape, Math.floor(total / gpus));
           for (let i = 0; i < k; i++) {
             const nodeId = `akash-${sku.toLowerCase()}-x${gpus}-${i}`;
@@ -159,7 +160,8 @@ export class AkashAdapter {
 
       if (job.state === 'provisioning' && (!job.akash || moved(job.akash) || job.akash.phase === 'closed')) {
         const cap = await this.capUact(job);
-        const sdl = buildSdl({ sku: job.sku, gpus: job.gpus, image: job.workload.image || this.cfg.defaultImage, ...(job.workload.command ? { command: job.workload.command } : {}), ports: job.workload.ports ?? [], auditors: this.cfg.auditors, maxUactPerBlock: cap, cpuPerGpu: this.cfg.cpuPerGpu, memGiPerGpu: this.cfg.memGiPerGpu, storageGi: this.cfg.storageGi });
+        const res = akashResources(job.sku, this.cfg);
+        const sdl = buildSdl({ sku: job.sku, gpus: job.gpus, image: job.workload.image || this.cfg.defaultImage, ...(job.workload.command ? { command: job.workload.command } : {}), ports: job.workload.ports ?? [], auditors: this.cfg.auditors, maxUactPerBlock: cap, cpuPerGpu: res.cpuPerGpu, memGiPerGpu: res.memGiPerGpu, storageGi: res.storageGi });
         const { dseq } = await this.client.createDeployment(sdl);
         // after an Akash-to-Akash failover, don't go back to the provider that just failed
         const avoid = job.akash ? [...job.akash.triedProviders, ...(job.akash.provider ? [job.akash.provider] : [])] : [];
@@ -238,7 +240,7 @@ export class AkashAdapter {
           interval_start: iv.start,
           interval_end: iv.end,
           gpu_uuids: this.m.d.store.get<Provider>('providers', AKASH_PROVIDER_ID)!.nodes.find((n) => n.nodeId === job.nodeId)!.gpuUuids,
-          gpu_model: `NVIDIA ${job.sku} (Akash lease ${st.dseq})`,
+          gpu_model: `NVIDIA ${LOCKED.gpuName[job.sku]} (Akash lease ${st.dseq})`,
           utilization_sm_avg: 0, // not exposed by Akash; aggregated class makes no utilization claim
           hbm_used_avg: 0,
           power_avg_w: 0,

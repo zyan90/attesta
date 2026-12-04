@@ -7,7 +7,8 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, ConfigDict
 
 TrustClass = Literal["aggregated", "bonded_attested", "confidential"]
-Sku = Literal["H100", "H200"]
+# RTX4090 is a test GPU the server accepts only when it runs with ENABLE_TEST_SKU=1.
+Sku = Literal["H100", "H200", "RTX4090"]
 
 
 class _M(BaseModel):

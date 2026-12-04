@@ -26,13 +26,30 @@ function resolveNetwork(env: NodeJS.ProcessEnv) {
 }
 export const NETWORK = resolveNetwork(process.env);
 
+/**
+ * ENABLE_TEST_SKU=1 adds the RTX4090 test GPU (read once at start-up). Any other value: H100 and H200 only,
+ * exactly as before. The test GPU is for trying the product on cheap capacity, not for production.
+ */
+export const TEST_SKU_ENABLED = process.env.ENABLE_TEST_SKU === '1';
+export const TEST_SKU = 'RTX4090' as const;
+const SKUS: readonly ('H100' | 'H200' | typeof TEST_SKU)[] = TEST_SKU_ENABLED ? ['H100', 'H200', TEST_SKU] : ['H100', 'H200'];
+
+/** "H100 and H200" / "H100, H200 and RTX4090" (joiner "or" for choices). */
+export function skuList(joiner: 'and' | 'or' = 'and'): string {
+  return SKUS.length > 1 ? `${SKUS.slice(0, -1).join(', ')} ${joiner} ${SKUS[SKUS.length - 1]}` : SKUS.join('');
+}
+
 export const LOCKED = {
   chain: 'robinhood' as const, // Bull's chain name (Bull serves mainnet only)
   chainId: NETWORK.chainId,
   usdg: NETWORK.usdg,
-  skus: ['H100', 'H200'] as const,
-  vramGb: { H100: 80, H200: 141 } as const,
+  skus: SKUS,
+  vramGb: { H100: 80, H200: 141, RTX4090: 24 } as const,
+  /** Name as NVIDIA reports it (nvidia-smi, receipts). */
+  gpuName: { H100: 'H100', H200: 'H200', RTX4090: 'RTX 4090' } as const,
   maxGpus: 8,
+  /** Per-SKU cap below maxGpus: the RTX4090 test GPU is one per node. */
+  maxGpusPerSku: { H100: 8, H200: 8, RTX4090: 1 } as const,
   trustClasses: ['aggregated', 'bonded_attested', 'confidential'] as const,
   takeBps: { default: 500, bondedDirect: 300 },
   maxJobUsdg: '1000', // until Bull is audited
