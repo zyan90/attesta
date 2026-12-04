@@ -24,7 +24,7 @@ Names only: set the values in Railway, and seal secrets (🔒). Generated from `
 
 ### `attesta`: API (REST, MCP, x402)
 
-Start: node src/main.ts (Dockerfile, railway.toml). Public domain: **yes, only through Cloudflare** (below).
+Start: node src/main.ts (Dockerfile, railway.api.toml). Public domain: **yes, only through Cloudflare** (below).
 
 | Variable | Value |
 |---|---|

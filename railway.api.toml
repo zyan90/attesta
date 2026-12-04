@@ -1,4 +1,9 @@
-# Railway service config (keys and types per https://railway.com/railway.schema.json).
+# Railway config for the API service `attesta` (Settings > Config-as-code > /railway.api.toml).
+# Not named railway.toml on purpose: Railway applies a root railway.toml to EVERY service built from this
+# repo, and its Dockerfile and /v1/health healthcheck then override the indexer, worker and verifier
+# configs. Each service names its own file: railway.api.toml, railway.worker.toml, railway.indexer.toml,
+# railway.verifier.toml.
+# Keys and types per https://railway.com/railway.schema.json.
 # Variables (secrets included) are set in Railway, never here.
 # Storage: Postgres via DATABASE_URL (reference ${{Postgres.DATABASE_URL}}); required for live modes.
 # DEPRECATED: the /app/data volume (SQLite). Copy it once with
