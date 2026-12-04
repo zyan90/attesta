@@ -161,7 +161,7 @@ export class X402Routes {
         return true;
       }
       // 2b. screen the payer and the request region before taking any money (fail closed)
-      const sc = await this.m.screenBuyer(v.payer!, requestCountry(req, this.m.d.cfg.trustedEdge, this.m.d.cfg.edgeClientIpHeader));
+      const sc = await this.m.screenBuyer(v.payer!, requestCountry(req, this.m.d.cfg.trustedEdge, this.m.d.cfg.edgeClientIpHeader, this.m.d.cfg));
       if (sc.sanctioned || sc.geoBlocked) {
         json(403, { error: sc.sanctioned ? { code: 'sanctions_blocked', message: 'wallet failed sanctions screening; no payment was taken' } : { code: 'geo_blocked', message: 'request region is blocked or unknown; no payment was taken' } });
         return true;

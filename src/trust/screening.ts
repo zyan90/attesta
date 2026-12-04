@@ -1,5 +1,6 @@
 // Wallet sanctions screening and IP geo-blocking (no KYB). Both fail closed: a screener error or
 // timeout counts as a hit, and in live (http) modes a request without a trusted country is blocked.
+import { createHash, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { isCloudflareIp } from './cloudflare-ips.ts';
 
@@ -72,14 +73,44 @@ export function connectingIp(req: Pick<IncomingMessage, 'headers' | 'socket'>, c
   return (clientIpHeader ? one(req.headers[clientIpHeader.toLowerCase()])?.trim() : req.socket?.remoteAddress) || null;
 }
 
+/** EDGE_SHARED_SECRET and its header (config field names); an empty secret means the IP-range check. */
+export interface EdgeSecret {
+  edgeSharedSecret?: string;
+  edgeSecretHeader?: string;
+}
+
+const edgeVerdicts = new WeakMap<object, boolean>();
+
+const digest = (s: string) => createHash('sha256').update(s).digest();
+
+/**
+ * Did this request come through Cloudflare? With EDGE_SHARED_SECRET set: the EDGE_SECRET_HEADER header
+ * equals the secret (timing-safe). The header is checked once, then removed from the request so nothing
+ * later can log or echo it; the verdict is remembered for the rest of the request. Without the secret:
+ * the connecting IP is in Cloudflare's published ranges.
+ */
+export function viaCloudflare(req: Pick<IncomingMessage, 'headers' | 'socket'>, clientIpHeader = '', edge?: EdgeSecret): boolean {
+  if (!edge?.edgeSharedSecret) return isCloudflareIp(connectingIp(req, clientIpHeader));
+  const known = edgeVerdicts.get(req);
+  if (known !== undefined) return known;
+  const name = (edge.edgeSecretHeader || 'x-attesta-edge').toLowerCase();
+  const got = one(req.headers[name]);
+  delete req.headers[name];
+  const raw = (req as Partial<Pick<IncomingMessage, 'rawHeaders'>>).rawHeaders;
+  if (Array.isArray(raw)) for (let i = raw.length - 2; i >= 0; i -= 2) if (raw[i]!.toLowerCase() === name) raw.splice(i, 2);
+  const ok = typeof got === 'string' && timingSafeEqual(digest(got), digest(edge.edgeSharedSecret));
+  edgeVerdicts.set(req, ok);
+  return ok;
+}
+
 /**
  * The end client's IP, for per-client limits. Behind Cloudflare the connecting IP is a shared edge,
- * so CF-Connecting-IP is used, but only when the connection really came from Cloudflare; anywhere
+ * so CF-Connecting-IP is used, but only when the connection really came from Cloudflare (viaCloudflare); anywhere
  * else a client-sent CF-Connecting-IP is ignored. Falls back to the platform's verified client IP.
  */
-export function clientIp(req: Pick<IncomingMessage, 'headers' | 'socket'>, edge: TrustedEdge, clientIpHeader = ''): string {
+export function clientIp(req: Pick<IncomingMessage, 'headers' | 'socket'>, edge: TrustedEdge, clientIpHeader = '', edgeSecret?: EdgeSecret): string {
   const peer = connectingIp(req, clientIpHeader);
-  if (edge === 'cloudflare' && isCloudflareIp(peer)) {
+  if (edge === 'cloudflare' && viaCloudflare(req, clientIpHeader, edgeSecret)) {
     const cf = one(req.headers['cf-connecting-ip'])?.trim();
     if (cf && cf.length <= 45 && /^[0-9a-fA-F:.]+$/.test(cf)) return cf;
   }
@@ -88,15 +119,15 @@ export function clientIp(req: Pick<IncomingMessage, 'headers' | 'socket'>, edge:
 
 /**
  * The client country, or null when it cannot be trusted. Only Cloudflare's CF-IPCountry is read,
- * and only when the connecting IP is in Cloudflare's published ranges. Generic headers such as
+ * and only when the request came through Cloudflare (viaCloudflare: the shared-secret header when
+ * EDGE_SHARED_SECRET is set, otherwise the connecting IP in Cloudflare's published ranges). Generic headers such as
  * x-country-code are never trusted. `clientIpHeader` names a header that the hosting platform's
  * own proxy sets to the connecting IP (Railway: x-real-ip); empty means the TCP peer address.
  * XX (unknown) and T1 (Tor) count as no country.
  */
-export function requestCountry(req: Pick<IncomingMessage, 'headers' | 'socket'>, edge: TrustedEdge, clientIpHeader = ''): string | null {
+export function requestCountry(req: Pick<IncomingMessage, 'headers' | 'socket'>, edge: TrustedEdge, clientIpHeader = '', edgeSecret?: EdgeSecret): string | null {
   if (edge !== 'cloudflare') return null;
-  const peer = connectingIp(req, clientIpHeader);
-  if (!isCloudflareIp(peer)) return null;
+  if (!viaCloudflare(req, clientIpHeader, edgeSecret)) return null;
   const c = one(req.headers['cf-ipcountry'])?.trim().toUpperCase();
   if (!c || !/^[A-Z]{2}$/.test(c) || c === 'XX' || c === 'T1') return null;
   return c;
