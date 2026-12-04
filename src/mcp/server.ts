@@ -7,11 +7,13 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 import { AppError } from '../lib/util.ts';
+import { LOCKED, skuList } from '../config.ts';
+import type { Sku } from '../domain/types.ts';
 import type { Caller, Market } from '../engine/market.ts';
 import { bearer, previewView } from '../api/server.ts';
 import { requestCountry } from '../trust/screening.ts';
 
-const sku = z.enum(['H100', 'H200']);
+const sku = z.enum(LOCKED.skus as readonly Sku[] as [Sku, ...Sku[]]);
 const trustClass = z.enum(['aggregated', 'bonded_attested', 'confidential']);
 const confirm = z.literal(true).describe('Must be true: you have shown the preview to the user (or your policy allows it) and confirm this spend.');
 
@@ -43,7 +45,7 @@ export function buildMcp(m: Market, caller: () => Caller, limit: () => void = ()
       return cb(a);
     });
 
-  tool('list_skus', 'List the GPU products sold on Attesta (H100 and H200).', {}, () => run(() => m.skus()));
+  tool('list_skus', `List the GPU products sold on Attesta (${skuList()}).`, {}, () => run(() => m.skus()));
   limitedTool('search_offers', 'Search available, attested GPU offers. Prices are USDG per GPU-hour.', { sku: sku.optional(), gpus: z.number().int().min(1).max(8).optional(), region: z.string().optional(), trust_class: trustClass.optional(), max_usd_per_hour: z.string().optional(), limit: z.number().int().min(1).max(100).optional() }, (a: any) => run(() => m.offers(a as any)));
   limitedTool('create_quote', 'Bind a 60-second quote. Give exactly one of hours or cap_usdg.', { sku, gpus: z.number().int().min(1).max(8), trust_class: trustClass, hours: z.number().positive().optional(), cap_usdg: z.string().optional(), region: z.string().optional(), offer_id: z.string().optional() }, (a: any) => run(() => m.quoteView(m.createQuote(a as any))));
   tool('preview_spend', 'Show exact USDG cost, fees, and remaining caps before any reservation or payment. Must be called and confirmed before reserve_job, launch_job, extend_job, or close_job.', { action: z.enum(['reserve', 'launch', 'extend', 'close']), quote_id: z.string().optional(), job_id: z.string().optional(), extra_hours: z.number().min(0).optional() }, (a: any) => run(async () => previewView(await m.preview(caller(), a as any))));

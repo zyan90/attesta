@@ -8,7 +8,7 @@
 //   - the executor is the arbiter on every stream: it pauses within seconds of a failed check,
 //     the buyer cancels to recover unvested USDG. Attesta never holds funds.
 import { randomBytes } from 'node:crypto';
-import { LOCKED, type Config } from '../config.ts';
+import { LOCKED, skuList, type Config } from '../config.ts';
 import { fromRaw, sum, toRaw, type Raw } from '../lib/money.ts';
 import type { Store } from '../lib/store.ts';
 import { AppError, bad, conflict, forbidden, hashOf, isAddress, newId, notFound, sameAddr, sha256, utcMs, utcS, type Clock } from '../lib/util.ts';
@@ -232,8 +232,9 @@ export class Market {
     const nodes: ProviderNode[] = body.nodes.map((n) => {
       if (typeof n.node_id !== 'string' || !n.node_id || ids.has(n.node_id)) throw bad('bad_node', 'node_id must be unique and non-empty');
       ids.add(n.node_id);
-      if (!LOCKED.skus.includes(n.sku)) throw bad('bad_sku', 'only H100 and H200 are listed');
-      if (!(Number.isInteger(n.gpus) && n.gpus >= 1 && n.gpus <= LOCKED.maxGpus) || !Array.isArray(n.gpu_uuids) || n.gpu_uuids.length !== n.gpus) throw bad('bad_gpus', 'gpus must be 1-8 and match gpu_uuids');
+      if (!LOCKED.skus.includes(n.sku)) throw bad('bad_sku', `only ${skuList()} are listed`);
+      const maxNode = LOCKED.maxGpusPerSku[n.sku];
+      if (!(Number.isInteger(n.gpus) && n.gpus >= 1 && n.gpus <= maxNode) || !Array.isArray(n.gpu_uuids) || n.gpu_uuids.length !== n.gpus) throw bad('bad_gpus', `gpus must be 1-${maxNode} and match gpu_uuids`);
       if (typeof n.measurement !== 'string' || !n.measurement) throw bad('bad_measurement', 'measurement is required');
       const price = fromRaw(toRaw(n.price_net_usdg_per_gpu_hour)); // normalized like every other amount
       if (toRaw(price) <= 0n) throw bad('bad_price', 'price must be above zero');
@@ -460,7 +461,7 @@ export class Market {
 
   // ------------------------------------------------------------------ catalog
   skus() {
-    return LOCKED.skus.map((id) => ({ id, vram_gb: LOCKED.vramGb[id], gpus_min: 1, gpus_max: LOCKED.maxGpus }));
+    return LOCKED.skus.map((id) => ({ id, vram_gb: LOCKED.vramGb[id], gpus_min: 1, gpus_max: LOCKED.maxGpusPerSku[id] }));
   }
 
   offers(q: { sku?: Sku; gpus?: number; region?: string; trust_class?: TrustClass; max_usd_per_hour?: string; limit?: number } = {}) {
@@ -512,8 +513,9 @@ export class Market {
   // ------------------------------------------------------------------ quotes and previews
   createQuote(req: { sku: Sku; gpus: number; trust_class: TrustClass; hours?: number; cap_usdg?: string; region?: string; offer_id?: string }): Quote {
     if (!req || typeof req !== 'object') throw bad('bad_request', 'JSON body required');
-    if (!LOCKED.skus.includes(req.sku)) throw bad('bad_sku', 'sku must be H100 or H200');
-    if (!(Number.isInteger(req.gpus) && req.gpus >= 1 && req.gpus <= LOCKED.maxGpus)) throw bad('bad_gpus', 'gpus must be a whole number 1-8');
+    if (!LOCKED.skus.includes(req.sku)) throw bad('bad_sku', `sku must be ${skuList('or')}`);
+    const maxGpus = LOCKED.maxGpusPerSku[req.sku];
+    if (!(Number.isInteger(req.gpus) && req.gpus >= 1 && req.gpus <= maxGpus)) throw bad('bad_gpus', `gpus must be a whole number 1-${maxGpus}`);
     if (req.hours != null && typeof req.hours !== 'number') throw bad('bad_duration', 'hours must be a number');
     if (!LOCKED.trustClasses.includes(req.trust_class)) throw bad('bad_trust_class', 'unknown trust class');
     if ((req.hours == null) === (req.cap_usdg == null)) throw bad('bad_duration', 'give exactly one of hours or cap_usdg');

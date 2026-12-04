@@ -1,4 +1,5 @@
-export type Sku = 'H100' | 'H200';
+/** RTX4090 is the test GPU: accepted only when ENABLE_TEST_SKU=1 (LOCKED.skus). */
+export type Sku = 'H100' | 'H200' | 'RTX4090';
 export type TrustClass = 'aggregated' | 'bonded_attested' | 'confidential';
 export type Source = 'direct' | 'akash';
 

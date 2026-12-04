@@ -185,6 +185,21 @@ railway ssh -- node scripts/migrate-sqlite.ts --from /app/data/attesta.db
 
 then detach the volume.
 
+## Test GPU (`ENABLE_TEST_SKU`)
+
+`ENABLE_TEST_SKU=1` adds a cheap test GPU, **RTX4090** (24 GB), next to H100 and H200. Leave it unset in
+production: with any other value Attesta sells H100 and H200 only, exactly as before.
+
+- Set it on **every** service that handles jobs: `attesta`, `attesta-worker` and each verifier seat. A
+  seat without it cannot read RTX4090 lease evidence and votes it down.
+- On Akash, RTX4090 is ordered as model `rtx4090` with 24Gi of GPU memory. Each GPU gets 4 CPU, 16 Gi of
+  memory and 50 Gi of storage, with at most 1 GPU per node. `AKASH_CPU_PER_GPU`, `AKASH_MEM_GI_PER_GPU`
+  and `AKASH_STORAGE_GI` still apply to H100/H200 only.
+- Receipts name it "NVIDIA RTX 4090".
+- `ENABLE_TEST_SKU=1 npm run akash:check` shows whether Akash has audited RTX 4090 capacity, and at what
+  price.
+- Preflight prints `WARN test GPU RTX4090 enabled` while it is on.
+
 ## Akash bond (`AKASH_BOND_AGREEMENT_ID`)
 
 Akash capacity is resold under one account-level Bull performance bond, paid from `AKASH_PAYOUT_ADDRESS`.

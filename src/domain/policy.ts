@@ -14,7 +14,7 @@ export function defaultPolicy(wallet: string): Policy {
     maxHoursPerJob: 24,
     maxUsdgPerJob: LOCKED.maxJobUsdg,
     allowTrustClasses: ['aggregated', 'bonded_attested', 'confidential'],
-    allowSkus: ['H100', 'H200'],
+    allowSkus: [...LOCKED.skus],
     maxMutationsPerHour: 10,
     requirePreview: true,
   };

@@ -1,6 +1,7 @@
 // Signed usage metering (brief §5.3.2). A meter is billable only if it is signed by the
 // provider's registered agent key, covers exactly the funded interval, is bound to the
 // verified attestation, and reports healthy GPUs with no uncorrected ECC errors.
+import { LOCKED } from '../config.ts';
 import { hashOf } from '../lib/util.ts';
 import type { Interval, Job, Meter, Provider } from '../domain/types.ts';
 import { verifySigned } from './signing.ts';
@@ -19,7 +20,9 @@ export async function checkMeter(job: Job, interval: Interval, provider: Provide
   if (meter.health === 'fail') return { ok: false, reason: 'GPU health failed' };
   const node = provider.nodes.find((n) => n.nodeId === job.nodeId);
   if (!node || meter.gpu_uuids.length !== job.gpus || !meter.gpu_uuids.every((u) => node.gpuUuids.includes(u))) return { ok: false, reason: 'meter GPUs do not match the job' };
-  if (meter.gpu_model.toUpperCase().indexOf(job.sku) === -1) return { ok: false, reason: 'GPU model does not match SKU' };
+  // the SKU id (H100) or NVIDIA's name for it (RTX4090 -> "RTX 4090"; the same text for H100/H200)
+  const model = meter.gpu_model.toUpperCase();
+  if (model.indexOf(job.sku) === -1 && model.indexOf(LOCKED.gpuName[job.sku]) === -1) return { ok: false, reason: 'GPU model does not match SKU' };
   return { ok: true };
 }
 

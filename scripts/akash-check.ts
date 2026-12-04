@@ -1,7 +1,8 @@
 // Read-only check against the live Akash Console API (public endpoints, no API key):
 // which audited H100/H200 capacity Attesta would list, at what price, and the bid cap it would set.
+// With ENABLE_TEST_SKU=1 the RTX4090 test GPU is checked too.
 //   npm run akash:check            (optionally AKASH_ACT_USD=... to see the uact cap)
-import { loadConfig } from '../src/config.ts';
+import { LOCKED, loadConfig } from '../src/config.ts';
 import { HttpAkash } from '../src/adapters/akash/client.ts';
 import { AKASH_GPU } from '../src/adapters/akash/sdl.ts';
 
@@ -13,8 +14,8 @@ const eligible = provs.filter(
 );
 console.log(`providers: ${provs.length} total, ${eligible.length} pass Attesta's audit/uptime rules`);
 console.log(`blocks per hour (measured): ${bph.toFixed(1)}`);
-for (const sku of ['H100', 'H200'] as const) {
-  const g = AKASH_GPU[sku];
+for (const sku of LOCKED.skus) {
+  const g = AKASH_GPU[sku]!;
   const price = prices.find((x) => x.vendor === 'nvidia' && x.model === g.model);
   const hosts = eligible.filter((p) => p.gpuModels.some((m) => m.model === g.model));
   const avail = hosts.map((p) => p.stats.gpu.available);
