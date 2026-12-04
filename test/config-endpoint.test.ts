@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { world } from './helpers.ts';
 import { LOCKED, NETWORK } from '../src/config.ts';
 
-test('GET /v1/config returns the chain, USDG, Bull pins, cap and fees, and no secret RPC', async () => {
+test('GET /v1/config returns the chain, USDG, Bull pins, enabled tiers and caps, and no secret RPC', async () => {
   const secretRpc = 'https://rpc.example/v2/OPERATOR-SECRET-KEY';
   const w = await world({ rpcUrl: secretRpc, corsOrigins: ['https://app.example'] });
   try {
@@ -20,9 +20,10 @@ test('GET /v1/config returns the chain, USDG, Bull pins, cap and fees, and no se
     assert.equal(c.usdg.decimals, 6);
     assert.deepEqual([c.bull.escrow, c.bull.agreement, c.bull.stream], [LOCKED.bull.escrow, LOCKED.bull.agreement, LOCKED.bull.stream]);
     assert.equal(c.bull.selectors.create_stream, LOCKED.bull.createStreamSelector);
-    assert.equal(c.job.max_usdg, '1000');
-    assert.deepEqual(c.take_bps, { default: 500, hardware_attested_direct: 300 });
-    assert.deepEqual(c.trust_classes, ['aggregated', 'bonded_attested', 'confidential']);
+    assert.equal(c.caps.max_job_usdg, '1000');
+    assert.equal(c.caps.min_job_usdg, '10');
+    // the test world enables direct providers; the confidential class stays off
+    assert.deepEqual(c.tiers, [{ id: 'aggregated', fee_bps: 500 }, { id: 'bonded_attested', fee_bps: 300 }]);
   } finally {
     await w.close();
   }

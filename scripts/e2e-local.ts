@@ -44,7 +44,7 @@ async function until<T>(what: string, fn: () => Promise<T | undefined | false>, 
 let failed = false;
 const pauses: string[] = [];
 try {
-  start('api', 'src/main.ts', { PORT: String(PORT), DB_PATH: join(dir, 'e2e.db'), BULL_MODE: 'fake', INTERVAL_SECONDS: String(INTERVAL), MIN_JOB_USDG: '0.01', FUNDING_GRACE_SECONDS: '60' });
+  start('api', 'src/main.ts', { PORT: String(PORT), DB_PATH: join(dir, 'e2e.db'), BULL_MODE: 'fake', INTERVAL_SECONDS: String(INTERVAL), MIN_JOB_USDG: '0.01', FUNDING_GRACE_SECONDS: '60', DIRECT_PROVIDERS_ENABLED: 'true' });
   await until('api health', async () => (await fetch(`${URL_}/v1/health`)).ok, 20);
   log('api up');
 

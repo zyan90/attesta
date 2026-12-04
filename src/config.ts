@@ -26,6 +26,15 @@ function resolveNetwork(env: NodeJS.ProcessEnv) {
 }
 export const NETWORK = resolveNetwork(process.env);
 
+/** Trust classes a buyer can book right now. aggregated (Akash, 5%) is always on; the others are launch flags. */
+export function enabledTrustClasses(cfg: { directProvidersEnabled: boolean; confidentialEnabled: boolean }): ('aggregated' | 'bonded_attested' | 'confidential')[] {
+  return [
+    'aggregated' as const,
+    ...(cfg.directProvidersEnabled ? (['bonded_attested'] as const) : []),
+    ...(cfg.directProvidersEnabled && cfg.confidentialEnabled ? (['confidential'] as const) : []),
+  ];
+}
+
 export const LOCKED = {
   chain: 'robinhood' as const, // Bull's chain name (Bull serves mainnet only)
   chainId: NETWORK.chainId,
@@ -155,6 +164,11 @@ export interface Config {
   provisionTimeoutSeconds: number;
   maxMutationsPerHour: number;
   confidentialEnabled: boolean;
+  /**
+   * DIRECT_PROVIDERS_ENABLED (default false for the launch): direct bonded providers attest with their own
+   * key, so they stay hidden and refused until hardware attestation is verified. Supply is Akash only.
+   */
+  directProvidersEnabled: boolean;
   blockedCountries: string[];
   sanctionsDenylist: string[];
   sanctionsFailClosed: boolean;
@@ -210,7 +224,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       mode: mode('AKASH_MODE', env.AKASH_MODE, ['off', 'fake', 'http'], 'off'),
       apiBase: str(env.AKASH_API_BASE, 'https://console-api.akash.network'),
       apiKey: str(env.AKASH_API_KEY, ''),
-      payoutAddress: str(env.AKASH_PAYOUT_ADDRESS, '0x000000000000000000000000000000000000A4A5'),
+      // no default: AKASH_MODE=http needs Attesta's real Akash settlement wallet (simulated Akash fills in its own)
+      payoutAddress: str(env.AKASH_PAYOUT_ADDRESS, ''),
       bondAgreementId: str(env.AKASH_BOND_AGREEMENT_ID, ''),
       agentKey: str(env.AKASH_AGENT_KEY, ''),
       actUsd: env.AKASH_ACT_USD ? num(env.AKASH_ACT_USD, 0) || null : null,
@@ -275,7 +290,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     attestationMaxAgeSeconds: num(env.ATTESTATION_MAX_AGE_SECONDS, 24 * 3600),
     provisionTimeoutSeconds: num(env.PROVISION_TIMEOUT_SECONDS, 300),
     maxMutationsPerHour: 10,
-    confidentialEnabled: bool(env.CONFIDENTIAL_CLASS_ENABLED, false),
+    // CONFIDENTIAL_ENABLED (CONFIDENTIAL_CLASS_ENABLED is the older name, still read)
+    confidentialEnabled: bool(env.CONFIDENTIAL_ENABLED ?? env.CONFIDENTIAL_CLASS_ENABLED, false),
+    directProvidersEnabled: bool(env.DIRECT_PROVIDERS_ENABLED, false),
     blockedCountries: str(env.BLOCKED_COUNTRIES, '').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean),
     sanctionsDenylist: str(env.SANCTIONS_DENYLIST, '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
     sanctionsFailClosed: true,
