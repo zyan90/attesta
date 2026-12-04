@@ -32,6 +32,7 @@ def server():
         "X402_MODE": "fake",
         "INTERVAL_SECONDS": "30",
         "MIN_JOB_USDG": "0.01",
+        "DIRECT_PROVIDERS_ENABLED": "true",
         "PUBLIC_BASE_URL": f"http://127.0.0.1:{port}",
     }
     proc = subprocess.Popen(["node", "src/main.ts"], cwd=REPO, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

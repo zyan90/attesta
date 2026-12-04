@@ -12,6 +12,7 @@ import { ChainExecutor, FakeExecutor, type Executor } from './settlement/executo
 import { Panel, RemotePanel, type VerifierPanel } from './trust/panel.ts';
 import { isPrivateKey } from './trust/signing.ts';
 import { parseSignerSpec, signerFromSpec, type RemoteSigner } from './settlement/signerPort.ts';
+import { HotWalletSigner } from './settlement/hotWallet.ts';
 import { DenylistSource, LayeredSource, screenWallet } from './trust/screening.ts';
 import { YenteSource } from './trust/yente.ts';
 import { AnySource, OfacSource, ofacStatus, refreshOfacIfDue, requireFreshOfacList } from './trust/ofac.ts';
@@ -93,6 +94,9 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
   const httpBull = cfg.bullMode === 'http';
   const httpX402 = cfg.x402.mode === 'http';
   const zeroAddr = (a: string) => !isAddress(a) || /^0x0+$/i.test(a) || /^0x0{30,}/i.test(a);
+  // simulated supply is never paid real money, and real supply never pays a placeholder
+  if (httpBull && cfg.akash.mode === 'fake') throw new Error('AKASH_MODE=fake cannot run with BULL_MODE=http: simulated Akash offers would be paid real USDG (set AKASH_MODE=http with its keys, or off)');
+  if (cfg.akash.mode === 'http' && zeroAddr(cfg.akash.payoutAddress)) throw new Error('AKASH_MODE=http requires AKASH_PAYOUT_ADDRESS (a real wallet; the default is a placeholder)');
   // the 2-of-3 panel: separate verifier services with their own persistent keys in live mode
   if (httpBull) {
     if (cfg.verifierUrls.length !== LOCKED.panel.size) throw new Error(`BULL_MODE=http requires VERIFIER_URLS: the ${LOCKED.panel.size} verifier services, seat 0 (the disclosed Attesta seat) first; got ${cfg.verifierUrls.length}`);
@@ -102,7 +106,19 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
   }
   if (cfg.verifierUrls.length && cfg.verifierUrls.length !== LOCKED.panel.size) throw new Error(`VERIFIER_URLS must list exactly ${LOCKED.panel.size} verifier services`);
   // production transaction signers (signerPort.ts): declared explicitly; env is the interim in-process key
-  const execSigner = httpBull ? liveSigner(cfg, 'BULL_MODE', 'EXECUTOR_SIGNER', cfg.executorSigner, cfg.executorPrivateKey, 'EXECUTOR_PRIVATE_KEY', 'the stream arbiter') : null;
+  // SIGNER_MODE=env: one hot wallet signs as the executor (capped and logged in hotWallet.ts); otherwise a vault
+  let storeRef: Store | undefined;
+  const hotLog = (m: string) => (opts.log ? opts.log(m) : console.log(m));
+  if (cfg.signerMode === 'env' && httpBull && !isPrivateKey(cfg.hotWalletPrivateKey)) throw new Error('SIGNER_MODE=env requires HOT_WALLET_PRIVATE_KEY (0x + 64 hex characters)');
+  if (cfg.signerMode === 'env' && !(/^\d+(\.\d{1,6})?$/.test(cfg.hotWalletMaxUsdg) && Number(cfg.hotWalletMaxUsdg) > 0)) throw new Error('HOT_WALLET_MAX_USDG must be a positive USDG amount');
+  if (cfg.signerMode === 'env' && httpX402 && parseSignerSpec('X402_FACILITATOR_SIGNER', cfg.x402.facilitatorSigner)?.kind !== 'turnkey' && parseSignerSpec('X402_FACILITATOR_SIGNER', cfg.x402.facilitatorSigner)?.kind !== 'aws-kms') {
+    throw new Error('SIGNER_MODE=env runs one hot wallet as the executor only: keep X402_MODE off (or give X402_FACILITATOR_SIGNER its own vault signer), since one key cannot run two nonce sequences');
+  }
+  const execSigner = !httpBull
+    ? null
+    : cfg.signerMode === 'env'
+      ? new HotWalletSigner(cfg.hotWalletPrivateKey, { maxUsdg: cfg.hotWalletMaxUsdg, store: () => storeRef!, clock, log: hotLog, pins: { usdg: LOCKED.usdg, stream: LOCKED.bull.stream, createStreamSelector: LOCKED.bull.createStreamSelector } })
+      : liveSigner(cfg, 'BULL_MODE', 'EXECUTOR_SIGNER', cfg.executorSigner, cfg.executorPrivateKey, 'EXECUTOR_PRIVATE_KEY', 'the stream arbiter');
   const prevSigner = httpBull && cfg.executorSignerPrev ? liveSigner(cfg, 'BULL_MODE', 'EXECUTOR_SIGNER_PREV', cfg.executorSignerPrev, cfg.executorPrevPrivateKey, 'EXECUTOR_PREV_PRIVATE_KEY', 'the previous arbiter, kept for in-flight streams') : null;
   const facSigner = httpX402 ? liveSigner(cfg, 'X402_MODE', 'X402_FACILITATOR_SIGNER', cfg.x402.facilitatorSigner, cfg.x402.facilitatorKey, 'X402_FACILITATOR_PRIVATE_KEY', 'pays settlement gas') : null;
   if ((httpBull || httpX402) && zeroAddr(cfg.treasuryAddress)) throw new Error(`TREASURY_ADDRESS must be a real, non-zero wallet when ${httpBull ? 'BULL_MODE' : 'X402_MODE'}=http`);
@@ -143,6 +159,7 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
   }
   // an explicit store or dbPath (tests, scripts) wins; otherwise Postgres when configured, else the local SQLite file
   const store: Store = opts.store ? opts.store : opts.dbPath !== undefined ? openStore({ sqlitePath: opts.dbPath }) : openStore({ ...(cfg.databaseUrl ? { databaseUrl: cfg.databaseUrl } : {}), sqlitePath: cfg.dbPath });
+  storeRef = store;
   // wallet screening: SANCTIONS_DENYLIST + the stored OFAC SDN wallet list (hard blocks, required fresh in live
   // modes: a missing or stale list fails every check closed), then yente when configured (optional)
   const liveMoney = httpBull || httpX402;
@@ -184,11 +201,13 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
     if (cfg.akash.mode === 'http') {
       if (!cfg.akash.apiKey) throw new Error('AKASH_API_KEY is required when AKASH_MODE=http');
       if (!(cfg.akash.actUsd && cfg.akash.actUsd > 0)) throw new Error('AKASH_ACT_USD (USD per ACT) is required when AKASH_MODE=http');
-      if (/^0x0{30,}/i.test(cfg.akash.payoutAddress)) throw new Error('AKASH_PAYOUT_ADDRESS must be set when AKASH_MODE=http');
+      if (!isAddress(cfg.akash.payoutAddress) || /^0x0{30,}/i.test(cfg.akash.payoutAddress)) throw new Error('AKASH_PAYOUT_ADDRESS must be set to a real wallet when AKASH_MODE=http');
       client = new HttpAkash(cfg.akash.apiBase, cfg.akash.apiKey);
     } else {
       fakeAkash = new FakeAkash(clock);
       client = fakeAkash;
+      // simulated Akash only (it can never run with BULL_MODE=http): a fixed stand-in settlement wallet
+      if (!cfg.akash.payoutAddress) cfg.akash.payoutAddress = '0x000000000000000000000000000000000000A4A5';
       if (!cfg.akash.actUsd) cfg.akash.actUsd = 1;
     }
     akash = new AkashAdapter(market, client, cfg.akash);

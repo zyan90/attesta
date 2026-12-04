@@ -14,6 +14,7 @@ import type { FakeChain } from '../x402/facilitator.ts';
 import { toRaw } from '../lib/money.ts';
 import { isAddress, utcMs } from '../lib/util.ts';
 import { LOCKED } from '../config.ts';
+import { publicConfig } from './publicConfig.ts';
 
 interface Ctx {
   req: IncomingMessage;
@@ -114,6 +115,8 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
       edge: { trusted: m.d.cfg.trustedEdge, client_ip_from: m.d.cfg.edgeClientIpHeader || 'tcp_peer', client_ip: ip, via_cloudflare: isCloudflareIp(ip), country: requestCountry(req, m.d.cfg.trustedEdge, m.d.cfg.edgeClientIpHeader) },
     };
   });
+  // public chain and product parameters (pins, cap, fees) so clients never hand-copy contract addresses
+  add('GET', '/v1/config', () => publicConfig(m.d.cfg), { limited: true });
   add('GET', '/v1/skus', () => ({ skus: m.skus() }));
   add('GET', '/v1/offers', ({ query: q }) => ({
     offers: m.offers({ sku: s(q.get('sku')) as any, gpus: n(q.get('gpus')), region: s(q.get('region')), trust_class: s(q.get('trust_class')) as any, max_usd_per_hour: s(q.get('max_usd_per_hour')), limit: n(q.get('limit')) } as any),

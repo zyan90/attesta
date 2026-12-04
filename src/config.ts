@@ -26,6 +26,15 @@ function resolveNetwork(env: NodeJS.ProcessEnv) {
 }
 export const NETWORK = resolveNetwork(process.env);
 
+/** Trust classes a buyer can book right now. aggregated (Akash, 5%) is always on; the others are launch flags. */
+export function enabledTrustClasses(cfg: { directProvidersEnabled: boolean; confidentialEnabled: boolean }): ('aggregated' | 'bonded_attested' | 'confidential')[] {
+  return [
+    'aggregated' as const,
+    ...(cfg.directProvidersEnabled ? (['bonded_attested'] as const) : []),
+    ...(cfg.directProvidersEnabled && cfg.confidentialEnabled ? (['confidential'] as const) : []),
+  ];
+}
+
 export const LOCKED = {
   chain: 'robinhood' as const, // Bull's chain name (Bull serves mainnet only)
   chainId: NETWORK.chainId,
@@ -53,10 +62,11 @@ export const LOCKED = {
     // method gives cancel(uint256) = 0x40e58ee5, exactly the selector of Bull's live cancelTransaction.
     pauseSelector: '0x136439dd', // pause(uint256)
     resumeSelector: '0x414000b5', // resume(uint256)
-    // SDK repinned three times on 2026-12-01 (UTC), each time for code Attesta does not use (Relay's
-    // native-ETH targets; Solana as a bridge destination; NEAR as a bridge destination plus multi-wallet
-    // agent links). Streams, createStream, approve, cancel/pause and the stream events are unchanged.
-    sdkSha256: '43805323e49e48b9bb88de135ddef1ba63001ea5f47b4900ec46888e592eb82f',
+    // SDK repinned for code Attesta does not use: 2026-12-01 (UTC) three times (Relay's native-ETH targets;
+    // Solana and NEAR as bridge destinations; multi-wallet agent links), 2026-12-03 (settle machine: a chain
+    // policy check on bridge plans, and an agreement lock release). Streams, createStream, approve,
+    // cancel/pause and the stream events are unchanged.
+    sdkSha256: 'ece26823d5d76e2f85c4f53cb1754900e231d550010d9e0a80cfab46e95b488a',
     /** Superseded pins (2026-11-30 .. 2026-12-01). Not used for new streams; kept for audit. */
     previous: {
       escrow: '0xd961cA37e339E14e0D3478383a252E218fe7aa4a',
@@ -154,6 +164,11 @@ export interface Config {
   provisionTimeoutSeconds: number;
   maxMutationsPerHour: number;
   confidentialEnabled: boolean;
+  /**
+   * DIRECT_PROVIDERS_ENABLED (default false for the launch): direct bonded providers attest with their own
+   * key, so they stay hidden and refused until hardware attestation is verified. Supply is Akash only.
+   */
+  directProvidersEnabled: boolean;
   blockedCountries: string[];
   sanctionsDenylist: string[];
   sanctionsFailClosed: boolean;
@@ -187,6 +202,13 @@ export interface Config {
   kmsEndpoint: string;
   /** ALLOW_ENV_SIGNER: an in-process key signer in http modes, on testnet only. */
   allowEnvSigner: boolean;
+  /**
+   * SIGNER_MODE: vault (default; EXECUTOR_SIGNER is turnkey:/aws-kms:) or env (one hot wallet,
+   * HOT_WALLET_PRIVATE_KEY, signs as the executor in live mode, capped by HOT_WALLET_MAX_USDG per 24 h).
+   */
+  signerMode: 'vault' | 'env';
+  hotWalletPrivateKey: string;
+  hotWalletMaxUsdg: string;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -202,7 +224,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       mode: mode('AKASH_MODE', env.AKASH_MODE, ['off', 'fake', 'http'], 'off'),
       apiBase: str(env.AKASH_API_BASE, 'https://console-api.akash.network'),
       apiKey: str(env.AKASH_API_KEY, ''),
-      payoutAddress: str(env.AKASH_PAYOUT_ADDRESS, '0x000000000000000000000000000000000000A4A5'),
+      // no default: AKASH_MODE=http needs Attesta's real Akash settlement wallet (simulated Akash fills in its own)
+      payoutAddress: str(env.AKASH_PAYOUT_ADDRESS, ''),
       bondAgreementId: str(env.AKASH_BOND_AGREEMENT_ID, ''),
       agentKey: str(env.AKASH_AGENT_KEY, ''),
       actUsd: env.AKASH_ACT_USD ? num(env.AKASH_ACT_USD, 0) || null : null,
@@ -267,7 +290,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     attestationMaxAgeSeconds: num(env.ATTESTATION_MAX_AGE_SECONDS, 24 * 3600),
     provisionTimeoutSeconds: num(env.PROVISION_TIMEOUT_SECONDS, 300),
     maxMutationsPerHour: 10,
-    confidentialEnabled: bool(env.CONFIDENTIAL_CLASS_ENABLED, false),
+    // CONFIDENTIAL_ENABLED (CONFIDENTIAL_CLASS_ENABLED is the older name, still read)
+    confidentialEnabled: bool(env.CONFIDENTIAL_ENABLED ?? env.CONFIDENTIAL_CLASS_ENABLED, false),
+    directProvidersEnabled: bool(env.DIRECT_PROVIDERS_ENABLED, false),
     blockedCountries: str(env.BLOCKED_COUNTRIES, '').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean),
     sanctionsDenylist: str(env.SANCTIONS_DENYLIST, '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
     sanctionsFailClosed: true,
@@ -289,6 +314,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     awsSessionToken: str(env.AWS_SESSION_TOKEN, ''),
     kmsEndpoint: str(env.KMS_ENDPOINT, ''),
     allowEnvSigner: bool(env.ALLOW_ENV_SIGNER, false),
+    signerMode: mode('SIGNER_MODE', env.SIGNER_MODE, ['vault', 'env'], 'vault'),
+    hotWalletPrivateKey: str(env.HOT_WALLET_PRIVATE_KEY, ''),
+    hotWalletMaxUsdg: str(env.HOT_WALLET_MAX_USDG, '500'),
   };
   return validate(cfg);
 }

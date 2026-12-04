@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createPublicClient, formatEther, http, type Hex } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
-import { LOCKED, NETWORK, loadConfig } from '../src/config.ts';
+import { LOCKED, NETWORK, enabledTrustClasses, loadConfig } from '../src/config.ts';
 import { fetchOfacList } from '../src/trust/ofac.ts';
 import { checkUsdgImplementation, viemUsdgReader } from '../src/settlement/usdg.ts';
 import { HttpBull, trustPinDrift } from '../src/settlement/bull.ts';
@@ -174,7 +174,13 @@ function signerAddr(name: string, spec: string, key: string, keyName: string): {
     return { addr: null, kind: '', problem: (e as Error).message };
   }
 }
-if (live.bull) {
+if (live.bull && cfg.signerMode === 'env') {
+  // SIGNER_MODE=env: one hot wallet signs as the executor; allowed for the launch, flagged on every run
+  const a = keyAddr(cfg.hotWalletPrivateKey);
+  add(a ? 'PASS' : 'FAIL', 'executor signer (stream arbiter)', a ? `${a} (hot wallet, SIGNER_MODE=env)` : 'SIGNER_MODE=env requires HOT_WALLET_PRIVATE_KEY');
+  add('WARN', 'env signer in use', `SIGNER_MODE=env: the executor key is a hot wallet in process memory, capped at ${cfg.hotWalletMaxUsdg} USDG outflow per 24 h (HOT_WALLET_MAX_USDG); move to Turnkey or AWS KMS later`);
+  if (a) roles.executor = a;
+} else if (live.bull) {
   const ex = signerAddr('EXECUTOR_SIGNER', cfg.executorSigner, cfg.executorPrivateKey, 'EXECUTOR_PRIVATE_KEY');
   add(ex.addr ? 'PASS' : 'FAIL', 'executor signer (stream arbiter)', ex.addr ? `${ex.addr} (${ex.kind})` : ex.problem);
   if (ex.kind === 'env' && ex.addr) add('WARN', 'executor signer', 'EXECUTOR_SIGNER=env with ALLOW_ENV_SIGNER=true: the key is in process memory (testnet only)');
@@ -197,6 +203,9 @@ if (live.x402) {
   if (fa.kind === 'env' && fa.addr) add('WARN', 'x402 facilitator signer', 'X402_FACILITATOR_SIGNER=env with ALLOW_ENV_SIGNER=true: the key is in process memory (testnet only)');
   if (fa.addr) roles.facilitator = fa.addr;
 }
+// launch supply is Akash: with direct providers off, live Bull without real Akash would list nothing
+if (live.bull && cfg.akash.mode !== 'http' && !cfg.directProvidersEnabled) add('FAIL', 'launch supply', `AKASH_MODE=${cfg.akash.mode} with DIRECT_PROVIDERS_ENABLED=false: nothing can be booked (set AKASH_MODE=http with AKASH_PAYOUT_ADDRESS and its keys)`);
+if (live.bull) add('PASS', 'launch tiers', `open: ${enabledTrustClasses(cfg).join(', ')}${cfg.directProvidersEnabled ? '' : ' (direct providers off)'}${cfg.confidentialEnabled ? '' : ', confidential off'}`);
 if (live.akash) {
   const ok = isAddress(cfg.akash.payoutAddress) && !placeholder(cfg.akash.payoutAddress);
   add(ok ? 'PASS' : 'FAIL', 'Akash settlement wallet', ok ? cfg.akash.payoutAddress : 'AKASH_PAYOUT_ADDRESS missing');
@@ -285,6 +294,12 @@ if (live.akash) {
 // ---------------------------------------------------------------- policy surface
 const liveMoney = live.bull || live.x402;
 const gate = liveMoney ? 'FAIL' : 'WARN';
+// production values: no wildcard origin, no simulated supply paid with real money
+if (liveMoney) {
+  const wild = cfg.corsOrigins.includes('*');
+  add(wild ? 'FAIL' : cfg.corsOrigins.length ? 'PASS' : 'WARN', 'CORS_ORIGINS', wild ? 'CORS_ORIGINS=* is refused with real payments: list the exact browser origins' : cfg.corsOrigins.length ? cfg.corsOrigins.join(', ') : 'empty: no browser origin may call the API (agents and servers are unaffected)');
+}
+if (live.bull && cfg.akash.mode === 'fake') add('FAIL', 'Akash supply', 'AKASH_MODE=fake with BULL_MODE=http: simulated Akash offers would be paid real USDG (set AKASH_MODE=http with its keys, or off)');
 // the OFAC SDN wallet list (src/trust/ofac.ts) is the required screen; yente is an optional extra on top
 try {
   const l = await fetchOfacList({ url: cfg.sanctionsListUrl });

@@ -1,0 +1,16 @@
+# Railway config for the verifier seat services verifier-0, verifier-1 and verifier-2
+# (Settings > Config-as-code > railway.verifier.toml). Without it they would inherit railway.toml, whose
+# healthcheck (/v1/health) the verifier does not serve.
+# Give these services NO public domain: the API reaches them at http://<service>.railway.internal:8081.
+# Variables (VERIFIER_SEAT, VERIFIER_PRIVATE_KEY, VERIFIER_TOKEN, PORT, AKASH_API_KEY) are set in Railway.
+
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+startCommand = "node daemons/verifier.ts"
+healthcheckPath = "/health"
+healthcheckTimeout = 60
+restartPolicyType = "ALWAYS"
+drainingSeconds = 10

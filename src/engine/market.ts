@@ -8,7 +8,7 @@
 //   - the executor is the arbiter on every stream: it pauses within seconds of a failed check,
 //     the buyer cancels to recover unvested USDG. Attesta never holds funds.
 import { randomBytes } from 'node:crypto';
-import { LOCKED, type Config } from '../config.ts';
+import { LOCKED, type Config, enabledTrustClasses } from '../config.ts';
 import { fromRaw, sum, toRaw, type Raw } from '../lib/money.ts';
 import type { Store } from '../lib/store.ts';
 import { AppError, bad, conflict, forbidden, hashOf, isAddress, newId, notFound, sameAddr, sha256, utcMs, utcS, type Clock } from '../lib/util.ts';
@@ -217,6 +217,7 @@ export class Market {
   // ------------------------------------------------------------------ providers
   async registerProvider(caller: Caller, body: { payout_wallet: string; agent_key: string; trust_class: TrustClass; region: string; nodes: { node_id: string; sku: Sku; gpus: number; gpu_uuids: string[]; price_net_usdg_per_gpu_hour: string; measurement: string }[] }) {
     if (caller.key.kind !== 'provider') throw forbidden('wrong_role', 'sign in as a provider');
+    if (!this.d.cfg.directProvidersEnabled) throw forbidden('direct_providers_disabled', 'direct provider onboarding is not open yet (DIRECT_PROVIDERS_ENABLED=false)');
     if (!isAddress(body.payout_wallet) || !isAddress(body.agent_key)) throw bad('bad_wallet', 'payout_wallet and agent_key must be addresses');
     if (sameAddr(body.payout_wallet, this.d.executor.address) || sameAddr(body.payout_wallet, this.d.cfg.treasuryAddress)) throw bad('bad_wallet', 'payout wallet cannot be an Attesta wallet');
     if (body.trust_class === 'aggregated') throw bad('bad_trust_class', 'direct providers list as bonded_attested or confidential');
@@ -466,6 +467,9 @@ export class Market {
   offers(q: { sku?: Sku; gpus?: number; region?: string; trust_class?: TrustClass; max_usd_per_hour?: string; limit?: number } = {}) {
     const out: ReturnType<Market['offerView']>[] = [];
     for (const p of this.d.store.list<Provider>(C.providers, (x) => x.listed)) {
+      // launch flags: direct providers and the confidential class are hidden (and so cannot be quoted or failed over to)
+      if (p.source === 'direct' && !this.d.cfg.directProvidersEnabled) continue;
+      if (p.trustClass === 'confidential' && !this.d.cfg.confidentialEnabled) continue;
       if (q.trust_class && p.trustClass !== q.trust_class) continue;
       if (q.region && p.region !== q.region) continue;
       if (p.lastHeartbeatAt === undefined || this.now - p.lastHeartbeatAt > this.d.cfg.heartbeatTimeoutSeconds * 1000) continue;
@@ -516,6 +520,7 @@ export class Market {
     if (!(Number.isInteger(req.gpus) && req.gpus >= 1 && req.gpus <= LOCKED.maxGpus)) throw bad('bad_gpus', 'gpus must be a whole number 1-8');
     if (req.hours != null && typeof req.hours !== 'number') throw bad('bad_duration', 'hours must be a number');
     if (!LOCKED.trustClasses.includes(req.trust_class)) throw bad('bad_trust_class', 'unknown trust class');
+    if (!enabledTrustClasses(this.d.cfg).includes(req.trust_class)) throw bad('trust_class_disabled', `${req.trust_class} is not open yet; open now: ${enabledTrustClasses(this.d.cfg).join(', ')}`);
     if ((req.hours == null) === (req.cap_usdg == null)) throw bad('bad_duration', 'give exactly one of hours or cap_usdg');
     if (req.hours != null && !(req.hours > 0)) throw bad('bad_duration', 'hours must be positive');
     const candidates = this.offers({ sku: req.sku, gpus: req.gpus, trust_class: req.trust_class, ...(req.region ? { region: req.region } : {}), limit: 100 });
@@ -1391,7 +1396,7 @@ export class Market {
         return;
       }
       // returns once the RPC accepted the tx; the confirmer reports mined / late / not mined in 15 s
-      const tx = await this.d.executor.pause(s.streamId);
+      const tx = await this.d.executor.pause(s.streamId, job.id);
       s.status = 'paused';
       this.d.store.audit('executor', 'stream.pause', job.id, { stream: s.streamId, why, tx });
     } catch (e) {
@@ -1402,7 +1407,7 @@ export class Market {
   }
   private async resumeStream(job: Job, s: StreamRef) {
     if (!s.streamId || s.status !== 'paused') return;
-    await this.d.executor.resume(s.streamId);
+    await this.d.executor.resume(s.streamId, job.id);
     s.status = 'active';
     this.d.store.audit('executor', 'stream.resume', job.id, { stream: s.streamId });
     // A paused stream's clock stopped, so its interval now ends later: recompute the window from
