@@ -18,6 +18,7 @@ RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 COPY src ./src
 # lets `railway run npm run preflight` check the live configuration from inside the service
 COPY scripts/preflight.ts ./scripts/preflight.ts
+COPY scripts/railway-services.ts ./scripts/railway-services.ts
 # one-shot copy of the deprecated SQLite volume into Postgres (run inside the service: railway ssh)
 COPY scripts/migrate-sqlite.ts ./scripts/migrate-sqlite.ts
 # the verifier seat service (same image, start command: node daemons/verifier.ts)
