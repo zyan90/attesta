@@ -70,14 +70,14 @@ The hot wallet is the stream arbiter. It pays **gas (ETH on Robinhood Chain)** f
 
 - [ ] Deploy a testnet copy and run `npm run preflight`: no FAIL except mainnet-only rows.
 - [ ] `GET /v1/config` shows `chain_id` 46630 and `tiers: [{ id: "aggregated", fee_bps: 500 }]`.
-- [ ] Book one 1-GPU job for 15 minutes in the web app. It streams, interval 0 is verified, close works, and the receipt shows the refund.
+- [ ] Book one 1-GPU job of about 4 hours in the web app (the $10 minimum applies to the planned total), and close it after interval 0 is verified. It streams, close works, and the receipt shows the refund.
 
 **Mainnet** (the env above)
 
 - [ ] `railway run npm run preflight` shows no FAIL rows. `env signer in use` is a WARN, and that is expected.
 - [ ] `GET /v1/config` shows `chain_id` 4663, the pinned USDG and Bull addresses, only the `aggregated` tier, and `caps.max_job_usdg` `"1000"`.
 - [ ] The owner approves the job in writing.
-- [ ] From a dedicated buyer wallet with about 10 USDG and a little ETH, book **1 Akash GPU for 15 minutes** (`hours: 0.25`), well under the $1,000 cap.
+- [ ] From a dedicated buyer wallet with at least 20 USDG and a little ETH, book **1 Akash GPU for about 4 hours** (`hours: 4`). A 15-minute job is below the $10 minimum, so book over it and **run only 15 minutes**: close after interval 0 is verified. Only one 15-minute interval (plus the fee stream) is funded at a time, so about 1 USDG is spent and the rest is refunded.
 - [ ] Watch the job:
   - `funded`, then `provisioning`
   - streams paused (`Paused` on chain) until the lease is verified
