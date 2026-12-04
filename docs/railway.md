@@ -8,7 +8,7 @@ All times in this document and in the services are UTC.
 |---|---|---|---|
 | `attesta` (API) | `node src/main.ts` | yes, behind Cloudflare | serves HTTP, never ticks in live mode; refuses to start unless all three verifier seats are healthy |
 | `attesta-worker` | `node src/worker-main.ts` | **no** (opens no port) | config file `railway.worker.toml` (no HTTP healthcheck); BULL_MODE=http only; same variables as the API. Run 1-2 replicas: only the holder of the leader lease ticks, a standby takes over within 30 s |
-| `verifier-0` (Attesta seat) | `node daemons/verifier.ts` | **no** | `VERIFIER_SEAT=0`, the disclosed Attesta seat |
+| `verifier-0` (Attesta seat) | `node daemons/verifier.ts` | **no** | config file `railway.verifier.toml` (healthcheck `/health`); `VERIFIER_SEAT=0`, the disclosed Attesta seat. Seats run in this project use the same file |
 | `verifier-1`, `verifier-2` | run by independent operators (not in this project) | **no** | their URLs and addresses go in `VERIFIER_URLS` |
 | `attesta-indexer` | `Dockerfile.indexer` (config file `railway.indexer.toml`) | **no** | Ponder (`indexer/`); variables in `indexer/.env.example` (`PONDER_RPC_URL_4663` = a dedicated RPC, `DATABASE_URL`, `DATABASE_SCHEMA`). Set `INDEXER_URL=http://attesta-indexer.railway.internal:42069` on the API and the worker. `/ready` is 503 until the backfill is done; funding answers 503 `indexer_lagging` until then |
 | Postgres | Railway plugin | no | `DATABASE_URL` for the API and the indexer |
