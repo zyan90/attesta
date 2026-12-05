@@ -137,6 +137,8 @@ export interface StreamRef {
   end?: number;
   vestedUsdg?: string;
   unvestedUsdg?: string;
+  /** Last time a pause was attempted (retries are at most every 15 s). */
+  pauseTriedAt?: number;
 }
 
 export interface Vote {
@@ -235,6 +237,10 @@ export interface Job {
   creditsUsdg: string;
   closeReason?: string;
   provisionDeadline?: number;
+  /** Last error of the aggregated backend while provisioning: the same step failing for over 120 s aborts. */
+  provisionError?: { step: string; message: string; firstAt: number; lastAt: number; count: number };
+  /** Last time a credit_issued job's streams were re-read from Bull. */
+  reconciledAt?: number;
   receiptHash?: string;
   createdAt: number;
   updatedAt: number;

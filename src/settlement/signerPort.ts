@@ -10,7 +10,7 @@
 // ("@" is still accepted in place of the last ":".) The address is declared so uniqueness checks run
 // before any vault call; every vault signature is checked to recover to exactly that address.
 import { privateKeyToAccount } from 'viem/accounts';
-import type { Hex } from 'viem';
+import { parseTransaction, recoverTransactionAddress, type Hex } from 'viem';
 import { sameAddr } from '../lib/util.ts';
 import { KmsSigner, TurnkeySigner, checkAwsCredentials, checkTurnkeyCredentials, type AwsCredentials, type TurnkeyCredentials } from './vault.ts';
 
@@ -102,6 +102,24 @@ export function signerFromSpec(spec: SignerSpec, envKey: string, keyName: string
   const bad = checkAwsCredentials(vault.aws ?? {});
   if (bad) throw new Error(`aws-kms signer: ${bad}`);
   return new KmsSigner(spec.ref, spec.address, vault.aws!);
+}
+
+/**
+ * Preflight: can this signer sign for its address? It signs a 0-value self-transfer (no data) at the
+ * given chain id and nonce with normal gas, and the signature must recover to the signer's address.
+ * The signed transaction is only inspected: this function cannot broadcast it.
+ */
+export async function signerCanSign(signer: RemoteSigner, chain: { chainId: number; nonce: number; fees: TxFees }): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    const raw = (await signer.signTransaction({ to: signer.address, data: '0x', value: 0n, nonce: chain.nonce, gas: 21_000n, fees: chain.fees, chainId: chain.chainId })) as Hex;
+    const tx = parseTransaction(raw);
+    if (tx.chainId !== chain.chainId) return { ok: false, error: `signed for chain ${tx.chainId}, expected ${chain.chainId}` };
+    const from = await recoverTransactionAddress({ serializedTransaction: raw as Parameters<typeof recoverTransactionAddress>[0]['serializedTransaction'] });
+    if (!sameAddr(from, signer.address)) return { ok: false, error: `signature recovers to ${from}, not ${signer.address}` };
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: (e as Error)?.message || String(e) || 'signer failed without an error text' };
+  }
 }
 
 /**

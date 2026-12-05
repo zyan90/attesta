@@ -120,7 +120,11 @@ export function startLeaderWorker(app: App, opts: { tickMs?: number; log: (m: st
     }
     if (exec instanceof ChainExecutor && now() - lastRecover >= RECOVER_STALE_MS) {
       lastRecover = now();
-      await exec.recover((m) => opts.log(m), { staleMs: RECOVER_STALE_MS });
+      try {
+        await exec.recover((m) => opts.log(m), { staleMs: RECOVER_STALE_MS });
+      } catch (e) {
+        opts.log(`recover failed: ${(e as Error)?.message || String(e)}`); // the tick still runs
+      }
     }
     await app.tick();
   };

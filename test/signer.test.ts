@@ -9,7 +9,7 @@ import { LOCKED, loadConfig } from '../src/config.ts';
 import { streamCalldata } from '../src/settlement/bull.ts';
 import { memoryStore } from '../src/lib/store.ts';
 import { ChainExecutor } from '../src/settlement/executor.ts';
-import { EnvHexSigner, parseSignerSpec, restrictSigner, type RemoteSigner, type TxRequest } from '../src/settlement/signerPort.ts';
+import { EnvHexSigner, parseSignerSpec, restrictSigner, signerCanSign, type RemoteSigner, type TxRequest } from '../src/settlement/signerPort.ts';
 import { X402 } from '../src/x402/protocol.ts';
 import { signerFromKey } from '../src/trust/signing.ts';
 import { VAULT_CFG, turnkey } from './vaultkeys.ts';
@@ -195,4 +195,26 @@ test('without the previous signer, pausing an old-arbiter stream is refused (the
   const OLD = addr(OLD_KEY);
   const ex = new ChainExecutor({ current: new MockSigner(NEW_KEY) }, stubBull(OLD), memoryStore(), { rpc: new FakeRpc(Date.now, () => 0) });
   await assert.rejects(ex.pause('1'), /executor is not the arbiter/);
+});
+
+test('preflight "executor signer can sign": PASS when the signature recovers to the executor, FAIL with the signer error text', async () => {
+  const chain = { chainId: LOCKED.chainId, nonce: 7, fees: { maxFeePerGas: 2_000_000_000n, maxPriorityFeePerGas: 1_000_000n } };
+  const good = new MockSigner(NEW_KEY);
+  assert.deepEqual(await signerCanSign(good, chain), { ok: true });
+  const req = good.calls[0]!;
+  assert.equal(req.to.toLowerCase(), good.address.toLowerCase(), 'a self-transfer');
+  assert.equal(req.value, 0n);
+  assert.equal(req.data, '0x');
+  assert.equal(req.nonce, 7);
+  assert.equal(req.chainId, LOCKED.chainId);
+  assert.equal(req.gas, 21_000n);
+  // the vault refuses: FAIL with its own words
+  const refusing: RemoteSigner = { kind: 'mock', address: good.address, signTransaction: async () => Promise.reject(new Error('turnkey sign_transaction 403: policy denied for this wallet account')) };
+  assert.deepEqual(await signerCanSign(refusing, chain), { ok: false, error: 'turnkey sign_transaction 403: policy denied for this wallet account' });
+  // a signer that signs with another key than the declared address
+  const other = new EnvHexSigner(OLD_KEY);
+  const wrongKey: RemoteSigner = { kind: 'mock', address: good.address, signTransaction: (tx) => other.signTransaction(tx) };
+  const r = await signerCanSign(wrongKey, chain);
+  assert.equal(r.ok, false);
+  assert.match((r as { error: string }).error, new RegExp(`recovers to ${other.address}`, 'i'));
 });

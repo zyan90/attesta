@@ -200,3 +200,96 @@ test('fee bump: at least +50% and never below the market', () => {
   assert.equal(b.maxPriorityFeePerGas, 30n);
   assert.equal(b.maxFeePerGas, 151n);
 });
+
+// ---- live test fixes: a pause that did nothing is a failure, and aggregated jobs keep retrying it
+
+/** An Akash (aggregated) job launched as the buyer, not yet funded. */
+async function akashJob() {
+  const w = await world({ akash: { mode: 'fake' } });
+  const alerts: Alert[] = [];
+  w.app.market.d.onAlert = (a) => alerts.push(a);
+  await w.tick();
+  const q: any = await w.buyer.client.quotes.create({ sku: 'H100', gpus: 1, trust_class: 'aggregated', hours: 6 });
+  const pv: any = await w.buyer.client.spend.preview({ action: 'launch', quote_id: q.quote_id });
+  const job: any = await w.buyer.client.jobs.launch({ preview_id: pv.preview_id, quote_id: q.quote_id, workload: { image: 'pytorch/pytorch:latest' } });
+  return { w, alerts, job };
+}
+
+test("executor.pause returning 'noop' is a failure: the stream is not marked paused and a Sev-0 alert carries the reason", async () => {
+  const { w, alerts, job } = await akashJob();
+  try {
+    const exec = w.app.market.d.executor;
+    exec.pause = async () => 'noop';
+    const v: any = await w.fund(job.id, job);
+    assert.equal(v.state, 'provisioning');
+    const doc = w.app.market.getJobDoc(job.id);
+    for (const s of doc.streams.filter((x) => x.streamId)) {
+      assert.equal(s.status, 'active', `${s.key} is not recorded as paused`);
+      assert.equal((await w.bull.getStream(s.streamId!)).paused, false, 'and Bull agrees: still vesting');
+    }
+    assert.equal(alerts.length, 2, 'one Sev-0 per stream');
+    for (const a of alerts) {
+      assert.equal(a.severity, 'sev0');
+      assert.equal(a.kind, 'pause_broadcast_failed');
+      assert.match(a.message, /no pause transaction.*'noop'/);
+    }
+    // retried every 15 s on the provisioning tick; the same alert is raised again only after a minute
+    const failedRows = () => w.app.market.d.store.auditLog({ action: 'stream.pause_failed' }).length;
+    const before = failedRows();
+    w.clock.advance(16);
+    await w.tick();
+    assert.equal(failedRows(), before + 2, 'both streams were retried');
+    assert.equal(alerts.length, 2, 'not the same alert twice within a minute');
+    w.clock.advance(50);
+    await w.tick();
+    assert.equal(alerts.length, 4, 'raised again after a minute');
+  } finally {
+    await w.close();
+  }
+});
+
+test('a stream that failed to pause is paused again on the next provisioning tick and ends paused', async () => {
+  const { w, alerts, job } = await akashJob();
+  try {
+    const exec = w.app.market.d.executor;
+    const realPause = exec.pause.bind(exec);
+    exec.pause = async () => {
+      throw new Error('RPC timeout: The operation was aborted due to timeout');
+    };
+    await w.fund(job.id, job);
+    assert.ok(alerts.length >= 1 && alerts.every((a) => /RPC timeout/.test(a.message)), 'the alert carries the error text');
+    exec.pause = realPause; // the RPC is back
+    w.clock.advance(5);
+    await w.tick();
+    let doc = w.app.market.getJobDoc(job.id);
+    assert.ok(doc.streams.filter((s) => s.streamId).every((s) => s.status === 'active'), 'not retried within 15 s');
+    w.clock.advance(15);
+    await w.tick();
+    doc = w.app.market.getJobDoc(job.id);
+    for (const s of doc.streams.filter((x) => x.streamId)) {
+      assert.equal(s.status, 'paused', `${s.key} paused on retry`);
+      assert.equal((await w.bull.getStream(s.streamId!)).paused, true);
+    }
+  } finally {
+    await w.close();
+  }
+});
+
+test('aggregated jobs: each stream is paused as soon as it is confirmed, before the next one is funded', async () => {
+  const { w, job } = await akashJob();
+  try {
+    const actions = job.next_actions.filter((x: any) => x.kind === 'fund');
+    assert.equal(actions.length, 2);
+    const first = w.bull.sendStreamSteps(actions[0].steps);
+    let v: any = await w.buyer.client.jobs.funded(job.id, actions[0].stream_key, first.streamId, first.txHashes);
+    assert.equal(v.state, 'bond_ready', 'the other stream is not funded yet');
+    assert.equal((await w.bull.getStream(first.streamId)).paused, true, `${actions[0].stream_key} paused right away`);
+    assert.equal(v.streams.find((s: any) => s.key === actions[0].stream_key).status, 'paused');
+    const second = w.bull.sendStreamSteps(actions[1].steps);
+    v = await w.buyer.client.jobs.funded(job.id, actions[1].stream_key, second.streamId, second.txHashes);
+    assert.equal(v.state, 'provisioning', 'both confirmed: provisioning starts');
+    assert.equal((await w.bull.getStream(second.streamId)).paused, true, `${actions[1].stream_key} paused right away`);
+  } finally {
+    await w.close();
+  }
+});

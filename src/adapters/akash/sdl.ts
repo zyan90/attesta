@@ -20,6 +20,9 @@ export function akashResources(sku: Sku, cfg: { cpuPerGpu: number; memGiPerGpu: 
   return { cpuPerGpu: cfg.cpuPerGpu, memGiPerGpu: cfg.memGiPerGpu, storageGi: cfg.storageGi, maxGpusPerNode: LOCKED.maxGpus };
 }
 
+/** Run when the buyer gives neither an image nor a command, so the default image stays up (sh -c "sleep 86400"). */
+export const KEEP_ALIVE_COMMAND = 'sleep 86400';
+
 export interface SdlInput {
   sku: Sku;
   gpus: number;

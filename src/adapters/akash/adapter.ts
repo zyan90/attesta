@@ -17,12 +17,18 @@ import type { Job, Meter, Provider, ProviderNode, Sku } from '../../domain/types
 import { registerEvidenceVerifier, type AttestationReport } from '../../trust/attestation.ts';
 import { signerFromKey, type Signer } from '../../trust/signing.ts';
 import { AkashError, type AkashClient, type AkashDeployment, type AkashLease, type AkashProvider } from './client.ts';
-import { AKASH_GPU, akashResources, buildSdl } from './sdl.ts';
+import { AKASH_GPU, KEEP_ALIVE_COMMAND, akashResources, buildSdl } from './sdl.ts';
 import { activeLease, isEligibleAkashProvider, verifyAkashLease } from './lease.ts';
 
 export const AKASH_PROVIDER_ID = 'prv_akash';
 const LIVE = new Set(['provisioning', 'attesting', 'running', 'streaming', 'slice_verified']);
 const SHAPES = [1, 2, 4, 8];
+/** Akash averages ~6 s blocks: used when /v1/blocks cannot be read. */
+export const FALLBACK_BLOCKS_PER_HOUR = 600;
+/** The same provisioning step failing for longer than this aborts the job with its error. */
+const PROVISION_ERROR_ABORT_MS = 120_000;
+/** After the lease is created, how long a missing active lease is tolerated before aborting. */
+const LEASE_GRACE_S = 30;
 
 export interface AkashJobState {
   nodeId: string;
@@ -31,6 +37,8 @@ export interface AkashJobState {
   dseq?: string;
   phase: 'bidding' | 'starting' | 'attesting' | 'live' | 'closed' | 'failed';
   createdAt: number; // unix s
+  /** When the lease was created (unix s). */
+  leasedAt?: number;
   capUactPerBlock: number;
   provider?: string;
   priceUact?: string;
@@ -136,7 +144,15 @@ export class AkashAdapter {
   // ---------------------------------------------------------------- per job
   private async capUact(job: Job): Promise<number> {
     if (!this.cfg.actUsd) throw new AkashError(0, 'akash_not_configured', 'AKASH_ACT_USD is required to convert prices');
-    const bph = await this.client.blocksPerHour();
+    let bph: number;
+    try {
+      bph = await this.client.blocksPerHour();
+      if (!(bph > 0)) throw new Error(`bad value ${bph}`);
+    } catch (e) {
+      // never fail a job over the block-time estimate
+      this.log(`blocks per hour unavailable (${(e as Error)?.message || String(e)}); using ${FALLBACK_BLOCKS_PER_HOUR}`);
+      bph = FALLBACK_BLOCKS_PER_HOUR;
+    }
     const usdPerHour = Number(job.netPerHourUsdg); // what the buyer pays net, all GPUs
     return Math.floor(((usdPerHour / this.cfg.actUsd) * 1_000_000) / bph);
   }
@@ -159,14 +175,30 @@ export class AkashAdapter {
       const nowS = this.m.nowS;
 
       if (job.state === 'provisioning' && (!job.akash || moved(job.akash) || job.akash.phase === 'closed')) {
-        const cap = await this.capUact(job);
-        const res = akashResources(job.sku, this.cfg);
-        const sdl = buildSdl({ sku: job.sku, gpus: job.gpus, image: job.workload.image || this.cfg.defaultImage, ...(job.workload.command ? { command: job.workload.command } : {}), ports: job.workload.ports ?? [], auditors: this.cfg.auditors, maxUactPerBlock: cap, cpuPerGpu: res.cpuPerGpu, memGiPerGpu: res.memGiPerGpu, storageGi: res.storageGi });
-        const { dseq } = await this.client.createDeployment(sdl);
-        // after an Akash-to-Akash failover, don't go back to the provider that just failed
-        const avoid = job.akash ? [...job.akash.triedProviders, ...(job.akash.provider ? [job.akash.provider] : [])] : [];
-        job.akash = { nodeId: job.nodeId, nonce: job.attestationNonce, dseq, phase: 'bidding', createdAt: nowS, capUactPerBlock: cap, triedProviders: [...new Set(avoid)] };
-        this.log(`job ${job.id}: deployment ${dseq} created (cap ${cap} uact/block)`);
+        let step = 'price cap';
+        try {
+          const cap = await this.capUact(job);
+          step = 'SDL';
+          const res = akashResources(job.sku, this.cfg);
+          // no image and no command: keep the default image up; a buyer's own image keeps its own startup
+          const command = job.workload.command || (job.workload.image ? undefined : KEEP_ALIVE_COMMAND);
+          const sdl = buildSdl({ sku: job.sku, gpus: job.gpus, image: job.workload.image || this.cfg.defaultImage, ...(command ? { command } : {}), ports: job.workload.ports ?? [], auditors: this.cfg.auditors, maxUactPerBlock: cap, cpuPerGpu: res.cpuPerGpu, memGiPerGpu: res.memGiPerGpu, storageGi: res.storageGi });
+          step = 'createDeployment';
+          const { dseq } = await this.client.createDeployment(sdl);
+          // after an Akash-to-Akash failover, don't go back to the provider that just failed
+          const avoid = job.akash ? [...job.akash.triedProviders, ...(job.akash.provider ? [job.akash.provider] : [])] : [];
+          job.akash = { nodeId: job.nodeId, nonce: job.attestationNonce, dseq, phase: 'bidding', createdAt: nowS, capUactPerBlock: cap, triedProviders: [...new Set(avoid)] };
+          delete job.provisionError;
+          this.log(`job ${job.id}: deployment ${dseq} created (cap ${cap} uact/block)`);
+        } catch (e) {
+          // remember it (shown as backend_error); the same step failing for over 120 s aborts with its text
+          const msg = (e as Error)?.message || String(e);
+          const now = this.m.now;
+          const pe = job.provisionError?.step === step ? job.provisionError : undefined;
+          job.provisionError = { step, message: msg, firstAt: pe?.firstAt ?? now, lastAt: now, count: (pe?.count ?? 0) + 1 };
+          this.log(`job ${job.id}: ${step} failed (${job.provisionError.count}x): ${msg}`);
+          if (now - job.provisionError.firstAt > PROVISION_ERROR_ABORT_MS) abort = `Akash ${step} kept failing for over ${PROVISION_ERROR_ABORT_MS / 1000} s: ${msg}`;
+        }
         return this.m.d.store.put('jobs', job);
       }
       const st = job.akash;
@@ -182,6 +214,7 @@ export class AkashAdapter {
           try {
             await this.client.createLease({ dseq: st.dseq, gseq: b.bid.id.gseq, oseq: b.bid.id.oseq, provider: b.bid.id.provider });
             st.phase = 'starting';
+            st.leasedAt = nowS;
             st.provider = b.bid.id.provider;
             st.priceUact = b.bid.price.amount;
             this.log(`job ${job.id}: lease with ${st.provider} at ${st.priceUact} uact/block`);
@@ -204,7 +237,11 @@ export class AkashAdapter {
       const lease = activeLease(dep);
       if (st.phase === 'starting') {
         if (!lease) {
+          // a new lease can take a moment to show as active: wait out the grace period first
+          if (st.leasedAt !== undefined && nowS - st.leasedAt < LEASE_GRACE_S) return this.m.d.store.put('jobs', job);
           abort = 'Akash lease closed before the workload started';
+          const leases = dep.leases.map((l) => `${l.id.provider} state=${l.state} closed_on=${l.closed_on || '-'}${l.reason ? ` reason=${l.reason}` : ''}`).join('; ');
+          this.log(`job ${job.id}: no active lease on deployment ${st.dseq} ${st.leasedAt !== undefined ? `${nowS - st.leasedAt} s after the lease was created` : ''}: deployment state=${dep.deployment.state}, leases: ${leases || 'none'}`);
         } else if (ready(lease)) {
           const node = this.m.d.store.get<Provider>('providers', AKASH_PROVIDER_ID)!.nodes.find((n) => n.nodeId === job.nodeId)!;
           const report: AttestationReport = {

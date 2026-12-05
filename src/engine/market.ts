@@ -84,8 +84,16 @@ export class Market {
     });
   }
 
-  /** Sev-0: logged, kept in the audit log, and sent to the onAlert hook. */
+  /** When each alert (kind, job, stream, message) was last raised: the same one at most once a minute. */
+  private alertedAt = new Map<string, number>();
+
+  /** Sev-0: logged, kept in the audit log, and sent to the onAlert hook (the same alert at most once a minute). */
   alert(a: Omit<Alert, 'severity' | 'at_utc'>) {
+    const key = `${a.kind}|${a.job_id}|${a.stream_id}|${a.message}`;
+    const last = this.alertedAt.get(key);
+    if (last !== undefined && this.now - last < 60_000) return;
+    for (const [k, at] of this.alertedAt) if (this.now - at >= 60_000) this.alertedAt.delete(k);
+    this.alertedAt.set(key, this.now);
     const full: Alert = { severity: 'sev0', ...a, at_utc: new Date(this.now).toISOString() };
     this.log(`SEV0 ${a.kind} for stream ${a.stream_id} on ${a.job_id}: ${a.message}`);
     this.d.store.audit('executor', 'alert.sev0', a.job_id, full);
@@ -112,7 +120,7 @@ export class Market {
         if (s.status === 'active') s.status = 'paused';
       } else {
         this.d.store.audit('executor', 'stream.pause_failed', job.id, { stream: o.streamId, error: o.reason, nonce: o.nonce, final: o.final });
-        this.alert({ kind: 'pause_failed', job_id: job.id, stream_id: o.streamId, message: o.reason ?? 'pause not confirmed' });
+        this.alert({ kind: 'pause_failed', job_id: job.id, stream_id: o.streamId, message: o.reason || 'pause not confirmed (the confirmer gave no error text)' });
         // not known to be paused: the next pauseAll will act on it again (a still-pending copy is reused)
         if (s.status === 'paused') s.status = 'active';
       }
@@ -956,6 +964,10 @@ export class Market {
   }
 
   private async onStreamFunded(job: Job, s: StreamRef) {
+    const aggregated = this.isAggregated(job);
+    // Aggregated supply: nothing may vest before the panel has verified the running lease, so each
+    // stream is paused the moment it is confirmed, not once the last one is
+    if (aggregated && job.state === 'bond_ready') await this.pauseStream(job, s, 'waiting for the aggregated backend to start');
     if (s.kind === 'fee') {
       // extension fee streams wait (paused) until the earlier fee stream is used up, so the fee
       // never vests faster than compute is delivered
@@ -967,7 +979,7 @@ export class Market {
       iv.state = 'streaming';
     }
     if (job.state === 'bond_ready') {
-      const ready = job.streams.filter((x) => x.key === 'fee' || x.key === 'slice:0').every((x) => x.status === 'active');
+      const ready = job.streams.filter((x) => x.key === 'fee' || x.key === 'slice:0').every((x) => x.status === 'active' || (aggregated && x.status === 'paused'));
       if (ready) {
         transition(job, 'funded', 'indexer', 'fee stream and first interval confirmed onchain', this.now);
         transition(job, 'provisioning', 'attesta', 'assigned to provider', this.now);
@@ -982,9 +994,12 @@ export class Market {
     }
   }
 
+  private isAggregated(job: Job) {
+    return this.d.store.get<Provider>(C.providers, job.providerId)?.source === 'akash';
+  }
+
   private async enterProvisioning(job: Job) {
-    const p = this.d.store.get<Provider>(C.providers, job.providerId);
-    const aggregated = p?.source === 'akash';
+    const aggregated = this.isAggregated(job);
     // Aggregated supply can take minutes to spin up (bids, image pull): hold every stream paused so
     // the buyer pays nothing until the panel has verified the running lease.
     if (aggregated) await this.pauseAll(job, 'waiting for the aggregated backend to start');
@@ -1106,6 +1121,14 @@ export class Market {
         this.log(`tick ${j.id} failed: ${(e as Error).message}`);
       }
     }
+    // credited jobs whose streams are still open on Bull: follow the chain until every stream is done
+    for (const j of this.d.store.list<Job>(C.jobs, (x) => x.state === 'credit_issued' && x.streams.some((s) => s.streamId && s.status !== 'cancelled' && s.status !== 'completed'))) {
+      try {
+        await this.locked(`job:${j.id}`, () => this.reconcileCredit(j.id));
+      } catch (e) {
+        this.log(`reconcile ${j.id} failed: ${errorText(e)}`);
+      }
+    }
     for (const p of this.d.store.list<Provider>(C.providers, (x) => x.listed)) {
       try {
         await this.refreshListing(p);
@@ -1139,6 +1162,7 @@ export class Market {
         break;
       }
       case 'provisioning': {
+        if (this.isAggregated(job)) await this.holdPaused(job);
         if (job.provisionDeadline && now > job.provisionDeadline) {
           await this.pauseAll(job, 'provisioning timed out');
           await this.provisionFailed(job, 'provider did not attest in time');
@@ -1315,14 +1339,48 @@ export class Market {
       states.push(st);
       s.vestedUsdg = st.vested;
       s.unvestedUsdg = st.unvested;
+      s.status = streamStatus(st);
       vested += toRaw(st.vested);
     }
+    job.reconciledAt = this.now;
     for (const s of job.streams) if (s.status === 'awaiting_funding') s.status = 'abandoned';
     if (vested > 0n) this.issueCredit(job, vested, `provisioning failed: ${reason}`);
     job.closeReason = reason;
     transition(job, 'credit_issued', 'attesta', reason, this.now);
     this.freeNode(job);
     this.writeReceipt(job, states);
+  }
+
+  /**
+   * A credit_issued job whose streams are not all cancelled or finished (at most once a minute): re-read
+   * every stream from Bull, credit whatever vested since the last reading (one audited credit per top-up),
+   * and rewrite the receipt so the refund and stream statuses match the chain. Stops once every stream
+   * is cancelled or finished. The job stays credit_issued.
+   */
+  private async reconcileCredit(id: string) {
+    const job = this.getJobDoc(id);
+    if (job.state !== 'credit_issued') return;
+    const funded = job.streams.filter((s) => s.streamId);
+    if (funded.every((s) => s.status === 'cancelled' || s.status === 'completed')) return;
+    if (job.reconciledAt !== undefined && this.now - job.reconciledAt < 60_000) return;
+    const states: BullStream[] = [];
+    let grew = 0n;
+    let changed = false;
+    for (const s of funded) {
+      const st = await this.d.bull.getStream(s.streamId!);
+      states.push(st);
+      const before = toRaw(s.vestedUsdg ?? '0');
+      if (toRaw(st.vested) > before) grew += toRaw(st.vested) - before;
+      const status = streamStatus(st);
+      if (s.vestedUsdg !== st.vested || s.unvestedUsdg !== st.unvested || s.status !== status) changed = true;
+      s.vestedUsdg = st.vested;
+      s.unvestedUsdg = st.unvested;
+      s.status = status;
+    }
+    job.reconciledAt = this.now;
+    if (grew > 0n) this.issueCredit(job, grew, 'vested after provisioning failed (reconciled with Bull)');
+    if (changed) this.writeReceipt(job, states);
+    this.d.store.put(C.jobs, job);
   }
 
   private async beginClose(job: Job, reason: string) {
@@ -1393,13 +1451,46 @@ export class Market {
         return;
       }
       // returns once the RPC accepted the tx; the confirmer reports mined / late / not mined in 15 s
+      s.pauseTriedAt = this.now;
       const tx = await this.d.executor.pause(s.streamId);
+      // 'noop': Bull gave no pause transaction for a stream it reports as vesting, so nothing was sent
+      if (tx === 'noop') throw new Error(`nothing was sent: Bull returned no pause transaction for stream ${s.streamId} while it is still vesting (executor returned 'noop')`);
       s.status = 'paused';
       this.d.store.audit('executor', 'stream.pause', job.id, { stream: s.streamId, why, tx });
     } catch (e) {
       // Sev-0: a stream that should be paused may still be vesting
-      this.d.store.audit('executor', 'stream.pause_failed', job.id, { stream: s.streamId, error: (e as Error).message });
-      this.alert({ kind: 'pause_broadcast_failed', job_id: job.id, stream_id: s.streamId, message: (e as Error).message });
+      const msg = errorText(e);
+      this.d.store.audit('executor', 'stream.pause_failed', job.id, { stream: s.streamId, error: msg });
+      this.alert({ kind: 'pause_broadcast_failed', job_id: job.id, stream_id: s.streamId, message: msg });
+    }
+  }
+
+  /**
+   * Aggregated jobs while provisioning: every tick, re-read each stream from Bull, record what it says,
+   * and pause again any stream that is still vesting (at most once every 15 s per stream). A failure
+   * raises the Sev-0 alert again (the same alert at most once a minute).
+   */
+  private async holdPaused(job: Job) {
+    for (const s of job.streams) {
+      if (!s.streamId || s.status === 'cancelled' || s.status === 'completed' || s.status === 'abandoned') continue;
+      let st: BullStream;
+      try {
+        st = await this.d.bull.getStream(s.streamId);
+      } catch (e) {
+        this.log(`could not read stream ${s.streamId} of ${job.id}: ${errorText(e)}`);
+        continue;
+      }
+      s.vestedUsdg = st.vested;
+      s.unvestedUsdg = st.unvested;
+      if (st.status === 'cancelled') s.status = 'cancelled';
+      else if (toRaw(st.unvested) === 0n) s.status = 'completed';
+      else if (st.paused) s.status = 'paused';
+      else if (this.d.executor.pauseInFlight?.(s.streamId)) continue; // broadcast, not mined yet: the confirmer owns it
+      else {
+        s.status = 'active'; // Bull says it is vesting, whatever we recorded
+        if (s.pauseTriedAt !== undefined && this.now - s.pauseTriedAt < 15_000) continue;
+        await this.pauseStream(job, s, 'held paused while the aggregated backend starts');
+      }
     }
   }
   private async resumeStream(job: Job, s: StreamRef) {
@@ -1552,6 +1643,7 @@ export class Market {
       next_actions: actions,
       access: job.access ?? null,
       backend: job.akash ? { kind: 'akash', phase: job.akash.phase, dseq: job.akash.dseq ?? null, provider: job.akash.provider ?? null } : null,
+      backend_error: job.provisionError ? { step: job.provisionError.step, message: job.provisionError.message, first_at: utcMs(job.provisionError.firstAt), last_at: utcMs(job.provisionError.lastAt), count: job.provisionError.count } : null,
       close_reason: job.closeReason ?? null,
       receipt_url: job.receiptHash ? `/v1/receipts/${job.id}` : null,
       history: job.history.map((h) => ({ ...h, at: utcMs(h.at) })),
@@ -1559,6 +1651,19 @@ export class Market {
       updated_at: utcMs(job.updatedAt),
     };
   }
+}
+
+/** A stream's status as Bull reports it. */
+function streamStatus(st: BullStream): StreamRef['status'] {
+  if (st.status === 'cancelled') return 'cancelled';
+  if (toRaw(st.unvested) === 0n) return 'completed';
+  return st.paused ? 'paused' : 'active';
+}
+
+/** An error's text, never empty (a timeout or a non-Error throw still says what happened). */
+function errorText(e: unknown): string {
+  if (e instanceof Error) return e.message || e.name || 'unknown error';
+  return String(e) || 'unknown error';
 }
 
 /** Panel votes are signed with `at` (epoch ms) in the signed body: keep it, add the UTC form. */

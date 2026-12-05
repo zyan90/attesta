@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { world, type World } from './helpers.ts';
 import { buildSdl } from '../src/adapters/akash/sdl.ts';
 import { AKASH_PROVIDER_ID } from '../src/adapters/akash/adapter.ts';
+import { AkashError, type AkashDeployment } from '../src/adapters/akash/client.ts';
 import { toRaw } from '../src/lib/money.ts';
 
 const akashWorld = (extra: Record<string, unknown> = {}) => world({ akash: { mode: 'fake', ...extra } });
@@ -178,6 +179,128 @@ test('wrong GPU on the lease: the panel rejects the attestation and nothing is b
     assert.notEqual(v.state, 'streaming');
     const ids = v.streams.filter((s: any) => s.stream_id).map((s: any) => s.stream_id);
     for (const id of ids) assert.ok(toRaw((await w.bull.getStream(id)).vested) <= toRaw('0.01'));
+  } finally {
+    await w.close();
+  }
+});
+
+// ---- live test fixes: keep-alive command, block-time fallback, repeated errors, lease grace
+
+async function launchWith(w: World, workload: Record<string, unknown>) {
+  await w.tick();
+  const q: any = await w.buyer.client.quotes.create({ sku: 'H100', gpus: 1, trust_class: 'aggregated', hours: 6 });
+  const pv: any = await w.buyer.client.spend.preview({ action: 'launch', quote_id: q.quote_id });
+  return (await w.buyer.client.jobs.launch({ preview_id: pv.preview_id, quote_id: q.quote_id, workload })) as any;
+}
+
+test('no command and no image: the default image runs the keep-alive sh -c "sleep 86400"', async () => {
+  const w = await akashWorld();
+  const ak = w.app.fakeAkash!;
+  try {
+    const job = await launchWith(w, {});
+    await w.fund(job.id, job);
+    await run(w, 5);
+    const sdl = ak.openDeployments()[0]!.sdl;
+    assert.match(sdl, /image: "nvidia\/cuda:12\.4\.1-base-ubuntu22\.04"/);
+    assert.match(sdl, /command:\n\s+- "sh"\n\s+- "-c"\n\s+args:\n\s+- "sleep 86400"\n/);
+  } finally {
+    await w.close();
+  }
+});
+
+test("a buyer's own image without a command keeps the image's own startup (no command added)", async () => {
+  const w = await akashWorld();
+  const ak = w.app.fakeAkash!;
+  try {
+    const job = await launchWith(w, { image: 'pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime' });
+    await w.fund(job.id, job);
+    await run(w, 5);
+    const sdl = ak.openDeployments()[0]!.sdl;
+    assert.match(sdl, /image: "pytorch\/pytorch:2\.5\.1-cuda12\.4-cudnn9-runtime"/);
+    assert.doesNotMatch(sdl, /command:|args:|sleep/);
+  } finally {
+    await w.close();
+  }
+});
+
+test('/v1/blocks failing: blocks per hour falls back to 600 (logged) and the deployment is still created', async () => {
+  const logs: string[] = [];
+  const w = await akashWorld();
+  const ak = w.app.fakeAkash!;
+  w.app.market.d.log = (m: string) => void logs.push(m);
+  try {
+    ak.blocksPerHour = async () => {
+      throw new AkashError(503, 'akash_http_503', 'Akash GET /v1/blocks?limit=50 -> 503: upstream unavailable');
+    };
+    const job = await launchWith(w, { image: 'pytorch/pytorch:latest' });
+    await w.fund(job.id, job);
+    await run(w, 5);
+    const dep = ak.openDeployments()[0];
+    assert.ok(dep, 'deployment created');
+    assert.equal(dep.maxUact, 5477, 'cap computed with 600 blocks/h');
+    const v: any = await w.buyer.client.jobs.get(job.id);
+    assert.equal(v.state, 'provisioning');
+    assert.equal(v.backend_error, null);
+    assert.ok(logs.some((l) => /blocks per hour unavailable .*503.*using 600/.test(l)), logs.join('\n'));
+  } finally {
+    await w.close();
+  }
+});
+
+test('createDeployment failing for over 120 s: backend_error shows it, then the job aborts with that error text', async () => {
+  const w = await akashWorld();
+  const ak = w.app.fakeAkash!;
+  try {
+    ak.createDeployment = async () => {
+      throw new AkashError(402, 'insufficient_credits', 'Akash POST /v1/deployments -> 402: insufficient Console credits');
+    };
+    const job = await launchWith(w, { image: 'pytorch/pytorch:latest' });
+    await w.fund(job.id, job);
+    await run(w, 60);
+    let v: any = await w.buyer.client.jobs.get(job.id);
+    assert.equal(v.state, 'provisioning', 'still retrying');
+    assert.equal(v.backend_error.step, 'createDeployment');
+    assert.match(v.backend_error.message, /insufficient Console credits/);
+    assert.ok(v.backend_error.count >= 10);
+    assert.match(v.backend_error.first_at, /Z$/);
+    await run(w, 70);
+    v = await w.buyer.client.jobs.get(job.id);
+    assert.equal(v.state, 'credit_issued');
+    assert.match(v.close_reason, /createDeployment kept failing for over 120 s: Akash POST \/v1\/deployments -> 402: insufficient Console credits/);
+  } finally {
+    await w.close();
+  }
+});
+
+test('no active lease on the first read after the lease is created: no abort inside the 30 s grace', async () => {
+  const w = await akashWorld();
+  const ak = w.app.fakeAkash!;
+  try {
+    // the first two reads after the lease exists show it not yet active
+    let hide = 2;
+    const read = ak.deployment.bind(ak);
+    ak.deployment = async (dseq: string): Promise<AkashDeployment> => {
+      const d = await read(dseq);
+      if (d.leases.length && hide > 0) {
+        hide--;
+        return { ...d, leases: [] };
+      }
+      return d;
+    };
+    const job = await launchWith(w, { image: 'pytorch/pytorch:latest' });
+    await w.fund(job.id, job);
+    let v: any;
+    for (let t = 0; t < 60 && hide > 0; t += 5) {
+      w.clock.advance(5);
+      await w.tick();
+    }
+    assert.equal(hide, 0, 'both hidden reads happened');
+    v = await w.buyer.client.jobs.get(job.id);
+    assert.equal(v.state, 'provisioning', 'not aborted');
+    assert.equal(v.backend.phase, 'starting');
+    await run(w, 15);
+    v = await w.buyer.client.jobs.get(job.id);
+    assert.equal(v.state, 'streaming', 'the lease showed up and was verified');
   } finally {
     await w.close();
   }
