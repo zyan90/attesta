@@ -20,7 +20,8 @@ import { HttpAkash } from '../src/adapters/akash/client.ts';
 import { isAddress, sameAddr } from '../src/lib/util.ts';
 import { X402 } from '../src/x402/protocol.ts';
 import { RemotePanel } from '../src/trust/panel.ts';
-import { isVaultSpec, parseSignerSpec } from '../src/settlement/signerPort.ts';
+import { isVaultSpec, parseSignerSpec, signerCanSign, signerFromSpec } from '../src/settlement/signerPort.ts';
+import { viemRpc } from '../src/settlement/executor.ts';
 import { checkAwsCredentials, checkTurnkeyCredentials } from '../src/settlement/vault.ts';
 import { YenteSource } from '../src/trust/yente.ts';
 import { RAILWAY_SERVICES, missingVars, serviceFromName, type RailwayService } from './railway-services.ts';
@@ -185,6 +186,22 @@ if (live.bull) {
   }
   const exAddr = ex.addr;
   if (exAddr) roles.executor = exAddr;
+  // the configured signer (Turnkey / KMS) really signs for the executor: a 0-value self-transfer at the
+  // current chain id and nonce, checked to recover to the executor address. It is NEVER broadcast.
+  if (exAddr) {
+    try {
+      const signer = signerFromSpec(parseSignerSpec('EXECUTOR_SIGNER', cfg.executorSigner)!, cfg.executorPrivateKey, 'EXECUTOR_PRIVATE_KEY', {
+        turnkey: { apiPublicKey: cfg.turnkeyApiPublicKey, apiPrivateKey: cfg.turnkeyApiPrivateKey, baseUrl: cfg.turnkeyApiBase },
+        aws: { region: cfg.awsRegion, accessKeyId: cfg.awsAccessKeyId, secretAccessKey: cfg.awsSecretAccessKey, ...(cfg.awsSessionToken ? { sessionToken: cfg.awsSessionToken } : {}), ...(cfg.kmsEndpoint ? { endpoint: cfg.kmsEndpoint } : {}) },
+      });
+      const rpc = viemRpc(cfg.rpcUrl);
+      const [chainId, nonce, fees] = await Promise.all([reader.getChainId(), rpc.pendingNonce(exAddr), rpc.fees()]);
+      const r = await signerCanSign(signer, { chainId, nonce, fees });
+      add(r.ok ? 'PASS' : 'FAIL', 'executor signer can sign', r.ok ? `${exAddr} (${signer.kind}) signed a 0-value self-transfer at nonce ${nonce} on chain ${chainId}; not broadcast` : r.error);
+    } catch (e) {
+      add('FAIL', 'executor signer can sign', (e as Error).message.split('\n')[0]!);
+    }
+  }
 }
 if (live.bull || live.x402) {
   const ok = isAddress(cfg.treasuryAddress) && !placeholder(cfg.treasuryAddress);

@@ -9,6 +9,9 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createApp, type App } from '../src/app.ts';
 import { ensureDbDir, startRuntime } from '../src/main.ts';
+import { startLeaderWorker } from '../src/worker.ts';
+import { ChainExecutor } from '../src/settlement/executor.ts';
+import { memoryStore } from '../src/lib/store.ts';
 
 const quietLog = () => {};
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -134,5 +137,30 @@ test('SIGTERM to the server process closes it cleanly (exit 0)', { skip: process
   } finally {
     child.kill('SIGKILL');
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('recover() throwing is logged as "recover failed: ..." and the worker tick still runs', async () => {
+  const store = memoryStore();
+  const app = createApp({ store, cfg: { bullMode: 'fake' } as any });
+  // a chain executor whose recovery fails (e.g. the RPC is down)
+  const exec = Object.create(ChainExecutor.prototype) as ChainExecutor;
+  exec.recover = async () => {
+    throw new Error('minedNonce: RPC unreachable');
+  };
+  app.market.d.executor = exec;
+  let ticks = 0;
+  app.tick = async () => {
+    ticks++;
+  };
+  const logs: string[] = [];
+  const w = startLeaderWorker(app, { tickMs: 10, log: (m) => logs.push(m), holder: 'worker-a' });
+  try {
+    await new Promise((r) => setTimeout(r, 120));
+    assert.ok(ticks > 0, 'the tick ran');
+    assert.ok(logs.includes('recover failed: minedNonce: RPC unreachable'), logs.join('\n'));
+  } finally {
+    await w.stop(1000);
+    store.close();
   }
 });

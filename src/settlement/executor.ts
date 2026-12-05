@@ -176,8 +176,17 @@ export class ChainExecutor implements Executor {
     const fees = await this.rpc.fees();
     const nonce = await this.ledger(signer.address).reserve(purpose, () => this.rpc.pendingNonce(signer.address));
     const u = { to: tx.to, data: tx.data, gas };
-    this.txs.set(`${signer.address.toLowerCase()}:${nonce}`, u);
-    const hash = await this.signAndSend(signer, nonce, u, fees);
+    const key = `${signer.address.toLowerCase()}:${nonce}`;
+    this.txs.set(key, u);
+    let hash: string;
+    try {
+      hash = await this.signAndSend(signer, nonce, u, fees);
+    } catch (e) {
+      // signing or sending failed: give the nonce back unless a later one was reserved meanwhile
+      // (then it stays recorded and recover() re-sends or fills it, so no hole blocks later pauses)
+      if (await this.ledger(signer.address).release(nonce).catch(() => false)) this.txs.delete(key);
+      throw e;
+    }
     return { nonce, hash, fees };
   }
 

@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, world } from './helpers.ts';
-import { toRaw } from '../src/lib/money.ts';
+import { fromRaw, sum, toRaw } from '../src/lib/money.ts';
 import { loadConfig } from '../src/config.ts';
 
 const post = (url: string, body: string, key?: string) => fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...(key ? { authorization: `Bearer ${key}`, 'idempotency-key': crypto.randomUUID() } : {}) }, body });
@@ -191,4 +191,66 @@ test('config typos fail startup instead of silently changing behaviour', () => {
   assert.throws(() => loadConfig({ INTERVAL_SECONDS: '0' } as any), /INTERVAL_SECONDS/);
   assert.throws(() => loadConfig({ MIN_JOB_USDG: 'ten' } as any), /MIN_JOB_USDG/);
   assert.equal(loadConfig({} as any).bullMode, 'fake');
+});
+
+test('credit_issued follows the chain: streams that kept vesting top up the credit, the receipt shows the refund, then it stops', async () => {
+  const w = await world({ akash: { mode: 'fake', bidWaitSeconds: 60 } });
+  const ak = w.app.fakeAkash!;
+  const run = async (s: number) => {
+    for (let t = 0; t < s; t += 5) {
+      w.clock.advance(5);
+      await w.tick();
+    }
+  };
+  try {
+    ak.bidPrices = { akash1auditedcheap: 99999, akash1auditedpricey: 99999 }; // no bid under the cap: provisioning fails
+    // the pause never lands, so the streams keep vesting after the job is credited
+    w.app.market.d.executor.pause = async () => {
+      throw new Error('RPC unreachable');
+    };
+    await w.tick();
+    const q: any = await w.buyer.client.quotes.create({ sku: 'H100', gpus: 1, trust_class: 'aggregated', hours: 6 });
+    const pv: any = await w.buyer.client.spend.preview({ action: 'launch', quote_id: q.quote_id });
+    const job: any = await w.buyer.client.jobs.launch({ preview_id: pv.preview_id, quote_id: q.quote_id, workload: { image: 'pytorch/pytorch:latest' } });
+    await w.fund(job.id, job);
+    await run(90);
+    let v: any = await w.buyer.client.jobs.get(job.id);
+    assert.equal(v.state, 'credit_issued');
+    const credited = () => sum(...w.app.market.credits(w.buyer.signer.address).credits.filter((c: any) => c.job_id === job.id).map((c: any) => toRaw(c.amount_usdg)));
+    const atFailure = credited();
+    assert.ok(atFailure > 0n, 'what vested before the failure was credited');
+    // the streams keep vesting for a few minutes: each minute the credit is topped up from Bull
+    await run(300);
+    const ids = v.streams.filter((s: any) => s.stream_id).map((s: any) => s.stream_id as string);
+    assert.ok(credited() > atFailure, 'topped up');
+    const topUps = w.app.market.credits(w.buyer.signer.address).credits.filter((c: any) => c.job_id === job.id && /reconciled/.test(c.reason));
+    assert.ok(topUps.length >= 4 && topUps.length <= 6, `about one top-up a minute, got ${topUps.length}`);
+    assert.equal(w.app.market.d.store.auditLog({ action: 'credit.issue' }).filter((r) => r.subject === job.id).length, topUps.length + 1, 'every credit is audited');
+    // the buyer cancels: vesting stops; the next reconcile credits the rest and rewrites the receipt
+    await w.cancelAll(job.id);
+    await run(65);
+    const final = await Promise.all(ids.map((id: string) => w.bull.getStream(id)));
+    assert.ok(final.every((s) => s.status === 'cancelled'));
+    assert.equal(credited(), sum(...final.map((s) => toRaw(s.vested))), 'credit = everything that vested');
+    v = await w.buyer.client.jobs.get(job.id);
+    assert.equal(v.state, 'credit_issued', 'no new job state');
+    assert.ok(v.streams.filter((s: any) => s.stream_id).every((s: any) => s.status === 'cancelled'));
+    const r: any = await w.buyer.client.receipts.get(job.id);
+    assert.equal(r.state, 'credit_issued');
+    assert.ok(r.bull.streams.every((s: any) => s.status === 'cancelled'), 'receipt stream statuses follow the chain');
+    assert.equal(r.amounts.refunded_usdg, fromRaw(sum(...final.map((s) => toRaw(s.deposit) - toRaw(s.vested)))), 'refund = deposits - vested');
+    assert.equal(r.amounts.credits_issued_usdg, fromRaw(credited()));
+    // every stream is done: reconciling stops
+    const doc = w.app.market.getJobDoc(job.id);
+    const reads = { n: 0 };
+    const get = w.bull.getStream.bind(w.bull);
+    w.bull.getStream = async (id: string) => (ids.includes(id) && reads.n++, get(id));
+    const creditsBefore = credited();
+    await run(180);
+    assert.equal(reads.n, 0, 'no more reads of these streams');
+    assert.equal(credited(), creditsBefore);
+    assert.equal(w.app.market.getJobDoc(job.id).reconciledAt, doc.reconciledAt);
+  } finally {
+    await w.close();
+  }
 });
