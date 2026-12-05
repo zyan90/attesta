@@ -89,6 +89,17 @@ test('turnkey: a failed activity, a different signer or a different transaction 
   await assert.rejects(tk(turnkeyApi('tampered').f).signTransaction(TX), /signed a different transaction than requested/);
 });
 
+test('turnkey: a zero priority fee (Robinhood Chain) is accepted; tampering is still refused', async () => {
+  // viem's parseTransaction leaves zero-valued fields out (undefined, not 0n): they must still compare equal
+  const zero: TxRequest = { ...TX, fees: { maxFeePerGas: 2_000_000_000n, maxPriorityFeePerGas: 0n } };
+  const signed = await tk(turnkeyApi('ok').f).signTransaction(zero);
+  assert.equal(await recoverTransactionAddress({ serializedTransaction: signed as any }), wallet.address);
+  const p = parseTransaction(signed as Hex);
+  assert.equal(p.maxPriorityFeePerGas ?? 0n, 0n);
+  assert.equal(p.maxFeePerGas, 2_000_000_000n);
+  await assert.rejects(tk(turnkeyApi('tampered').f).signTransaction(zero), /signed a different transaction than requested/);
+});
+
 test('turnkey: the stamp matches the published construction and the keys never leave the signer', () => {
   const body = '{"a":1}';
   verifyStamp(body, turnkeyStamp(body, TURNKEY_TEST.apiPublicKey, TURNKEY_TEST.apiPrivateKey));
