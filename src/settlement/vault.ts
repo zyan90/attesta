@@ -36,16 +36,17 @@ async function checkSigned(kind: string, signed: string, tx: TxRequest, address:
   } catch {
     throw new Error(`${kind}: the vault returned something that is not a signed transaction`);
   }
+  // viem's parseTransaction leaves zero-valued numeric fields out (undefined, not 0n): read them as zero
   const same =
     p.type === 'eip1559' &&
     p.chainId === tx.chainId &&
     sameAddr(p.to ?? '', tx.to) &&
     String(p.data ?? '0x').toLowerCase() === String(tx.data || '0x').toLowerCase() &&
     (p.value ?? 0n) === tx.value &&
-    p.nonce === tx.nonce &&
-    p.gas === tx.gas &&
-    p.maxFeePerGas === tx.fees.maxFeePerGas &&
-    p.maxPriorityFeePerGas === tx.fees.maxPriorityFeePerGas;
+    (p.nonce ?? 0) === tx.nonce &&
+    (p.gas ?? 0n) === tx.gas &&
+    (p.maxFeePerGas ?? 0n) === tx.fees.maxFeePerGas &&
+    (p.maxPriorityFeePerGas ?? 0n) === tx.fees.maxPriorityFeePerGas;
   if (!same) throw new Error(`${kind}: the vault signed a different transaction than requested; refused`);
   const from = await recoverTransactionAddress({ serializedTransaction: signed as any });
   if (!sameAddr(from, address)) throw new Error(`${kind}: the vault key signs as ${from}, not the declared ${address}; refused`);
