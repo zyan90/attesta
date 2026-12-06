@@ -216,6 +216,8 @@ export interface Job {
   intervalSeconds: number;
   plannedIntervals: number;
   authorizedUsdg: string; // net + fee authorized by previews so far
+  /** Each addition to authorizedUsdg (launch, extension, failover) with its time: the daily cap counts these. Absent on older jobs. */
+  authorizations?: { at: number; usdg: string }[];
   policyHash: string;
   previewIds: string[];
   quoteId: string;

@@ -607,7 +607,10 @@ export class Market {
     // launches that never got funded (expired/blocked) spent nothing and don't count against caps
     const mine = this.d.store.list<Job>(C.jobs, (j) => sameAddr(j.buyer, caller.key.wallet) && j.state !== 'expired' && j.state !== 'blocked');
     const session = sum(...mine.filter((j) => j.apiKeyId === caller.key.id).map((j) => toRaw(j.authorizedUsdg)));
-    const daily = sum(...mine.filter((j) => this.now - j.createdAt < 86_400_000).map((j) => toRaw(j.authorizedUsdg)));
+    // the daily cap counts each authorization (launch, extension, failover) by when it was made, so
+    // extending a job launched yesterday still counts today; jobs from before this record count by launch time
+    const auths = (j: Job) => j.authorizations ?? [{ at: j.createdAt, usdg: j.authorizedUsdg }];
+    const daily = sum(...mine.flatMap((j) => auths(j).filter((a) => this.now - a.at < 86_400_000).map((a) => toRaw(a.usdg))));
     const mutations = this.d.store.list<{ id: string; wallet: string; at: number }>(C.mutations, (m) => sameAddr(m.wallet, caller.key.wallet) && this.now - m.at < 3_600_000).length;
     return { session, daily, mutations };
   }
@@ -846,6 +849,7 @@ export class Market {
       intervalSeconds: q.intervalSeconds,
       plannedIntervals: q.plannedIntervals,
       authorizedUsdg: q.lineItems.totalUsdg,
+      authorizations: [{ at: this.now, usdg: q.lineItems.totalUsdg }],
       policyHash: preview.policyHash,
       previewIds: [preview.id],
       quoteId: q.id,
@@ -1104,7 +1108,7 @@ export class Market {
       const n = job.streams.filter((s) => s.kind === 'fee').length;
       const feeStream = await this.prepareStream(job, `fee:${n}`, this.d.cfg.treasuryAddress, pl.lineItems.attestaFeeUsdg, add * job.intervalSeconds);
       job.plannedIntervals += add;
-      job.authorizedUsdg = fromRaw(toRaw(job.authorizedUsdg) + toRaw(pl.lineItems.totalUsdg));
+      this.authorize(job, toRaw(pl.lineItems.totalUsdg));
       job.previewIds.push(pv.id);
       job.streams.push(feeStream);
       // if the job is waiting at a verified interval with nothing open, open the next one now
@@ -1114,6 +1118,13 @@ export class Market {
       this.recordMutation(caller, 'extend');
       return this.jobView(job);
     });
+  }
+
+  /** Adds to what the job is authorized to spend, recording when (for the daily cap). */
+  private authorize(job: Job, amount: Raw) {
+    job.authorizations ??= [{ at: job.createdAt, usdg: job.authorizedUsdg }];
+    job.authorizations.push({ at: this.now, usdg: fromRaw(amount) });
+    job.authorizedUsdg = fromRaw(toRaw(job.authorizedUsdg) + amount);
   }
 
   /** Extension priced at the job's exact per-interval amount, identical in preview and execution. */
@@ -1338,7 +1349,7 @@ export class Market {
     }
     if (job.state === 'paused' || job.state === 'degraded') transition(job, 'failover', 'attesta', `${reason}; moving to ${next.provider_id}`, this.now);
     job.failovers.push({ from: job.providerId, to: np.id, at: this.now, reason });
-    if (extra > 0n) job.authorizedUsdg = fromRaw(toRaw(job.authorizedUsdg) + extra);
+    if (extra > 0n) this.authorize(job, extra);
     job.providerId = np.id;
     job.nodeId = next.node_id;
     job.attestationNonce = randomBytes(16).toString('hex');
