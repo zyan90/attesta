@@ -60,6 +60,7 @@ export class Observability {
     }
     this.describe('attesta_pause_lag_seconds', 'Seconds from pause broadcast to mined', 'summary');
     this.describe('attesta_indexer_lag_seconds', 'Seconds the stream index is behind the chain head (-1 = unknown)', 'gauge');
+    this.describe('attesta_executor_gas_eth', 'ETH balance of each executor wallet (role=current|previous); pauses fail when it runs dry (-1 = unreadable)', 'gauge');
     this.describe('attesta_screener_latency_ms', 'Sanctions screener call latency', 'summary');
     this.describe('attesta_screener_errors_total', 'Sanctions screener calls that failed (treated as a hit)', 'counter');
     this.describe('attesta_tick_duration_ms', 'Duration of one worker pass', 'summary');
