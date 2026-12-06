@@ -16,16 +16,18 @@
   "dependencies": {
     "hono": "4.13.19",
     "ponder": "0.18.8",
-    "viem": "2.57.20"
+    "viem": "2.58.10"
   },
   "devDependencies": {
     "@types/node": "24.0.0",
     "typescript": "5.8.3"
   },
   "overrides": {
-    "@hono/node-server": "1.19.19",
+    "@hono/node-server": "2.1.11",
     "hono": "4.13.19",
     "vite": "8.3.8",
-    "drizzle-orm": "0.45.4"
+    "drizzle-orm": "0.45.4",
+    "glob": "15.0.0",
+    "graphql-yoga": "6.1.1"
   }
 }
