@@ -1444,6 +1444,8 @@ export class Market {
       const st = await this.d.bull.getStream(s.streamId);
       if (st.status === 'cancelled' || toRaw(st.unvested) === 0n) {
         s.status = st.status === 'cancelled' ? 'cancelled' : 'completed';
+        s.vestedUsdg = st.vested;
+        s.unvestedUsdg = st.unvested;
         return;
       }
       if (st.paused || this.d.executor.pauseInFlight?.(s.streamId)) {
@@ -1523,6 +1525,8 @@ export class Market {
       const st = await this.d.bull.getStream(s.streamId!);
       if (st.status !== 'cancelled' && toRaw(st.unvested) > 0n && !st.paused) return;
       s.status = st.status === 'cancelled' ? 'cancelled' : toRaw(st.unvested) === 0n ? 'completed' : 'paused';
+      s.vestedUsdg = st.vested;
+      s.unvestedUsdg = st.unvested;
     }
     // otherwise resume the oldest fee stream that still has something to vest
     for (const s of job.streams.filter((x) => x.kind === 'fee' && x.streamId && x.status === 'paused')) {
@@ -1603,6 +1607,19 @@ export class Market {
 
   /** Job as the buyer sees it, including the exact transactions they need to send next. */
   async jobView(job: Job, withActions = true) {
+    // Per-stream amounts: a single-job view reads every open stream from Bull now (a stream that is
+    // cancelled or finished keeps its final reading); a list of jobs shows the last reading. If a read
+    // fails, the last reading is shown.
+    const live = new Map<string, BullStream>();
+    if (withActions) {
+      for (const s of job.streams.filter((x) => x.streamId && x.status !== 'cancelled' && x.status !== 'completed')) {
+        try {
+          live.set(s.streamId!, await this.d.bull.getStream(s.streamId!));
+        } catch (e) {
+          this.log(`job view ${job.id}: could not read stream ${s.streamId}: ${errorText(e)}`);
+        }
+      }
+    }
     const actions: { kind: 'fund' | 'cancel'; stream_key: string; stream_id?: string; amount_usdg?: string; bull_fee_usd?: string; deadline?: string; steps?: unknown[]; transaction?: unknown; why: string }[] = [];
     if (withActions) {
       for (const s of job.streams) {
@@ -1616,7 +1633,7 @@ export class Market {
       for (const s of job.streams.filter((x) => x.streamId && x.status !== 'cancelled' && x.status !== 'completed')) {
         const iv = s.kind === 'provider' ? job.intervals.find((i) => i.index === s.intervalIndex) : undefined;
         if (!all && iv?.state !== 'cancelled') continue;
-        const st = await this.d.bull.getStream(s.streamId!);
+        const st = live.get(s.streamId!) ?? (await this.d.bull.getStream(s.streamId!));
         if (st.status !== 'cancelled' && toRaw(st.unvested) > 0n && st.cancelTransaction) {
           actions.push({ kind: 'cancel', stream_key: s.key, stream_id: s.streamId!, transaction: st.cancelTransaction, why: `recover ${st.unvested} unvested USDG` });
         }
@@ -1639,7 +1656,11 @@ export class Market {
       authorized_usdg: job.authorizedUsdg,
       credits_usdg: job.creditsUsdg,
       policy_hash: job.policyHash,
-      streams: job.streams.map((s) => ({ key: s.key, kind: s.kind, status: s.status, stream_id: s.streamId ?? null, amount_usdg: s.amountUsdg, payee: s.payee })),
+      streams: job.streams.map((s) => {
+        const st = s.streamId ? live.get(s.streamId) : undefined;
+        // vested = already paid to the payee; unvested = still the buyer's (recoverable by cancelling). null until funded
+        return { key: s.key, kind: s.kind, status: s.status, stream_id: s.streamId ?? null, amount_usdg: s.amountUsdg, vested_usdg: st?.vested ?? s.vestedUsdg ?? null, unvested_usdg: st?.unvested ?? s.unvestedUsdg ?? null, payee: s.payee };
+      }),
       next_actions: actions,
       access: job.access ?? null,
       backend: job.akash ? { kind: 'akash', phase: job.akash.phase, dseq: job.akash.dseq ?? null, provider: job.akash.provider ?? null } : null,
