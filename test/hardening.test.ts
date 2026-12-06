@@ -66,3 +66,19 @@ test('the metrics token is checked in constant time and still gates /metrics', a
     await w.close();
   }
 });
+
+test('credits are visible only to the signed-in wallet they belong to', async () => {
+  const w = await world();
+  try {
+    const me = w.buyer.signer.address;
+    assert.equal((await fetch(`${w.url}/v1/credits/${me}`)).status, 401, 'no longer public');
+    assert.equal((await fetch(`${w.url}/v1/credits`)).status, 401);
+    const mine: any = await w.buyer.client.credits.list();
+    assert.equal(mine.wallet, me.toLowerCase());
+    const same: any = await w.buyer.client.credits.list(me.toUpperCase().replace('0X', '0x'));
+    assert.equal(same.wallet, me.toLowerCase());
+    await assert.rejects(w.buyer.client.credits.list('0x' + '77'.repeat(20)), (e: any) => e.status === 403 && e.code === 'not_your_wallet');
+  } finally {
+    await w.close();
+  }
+});

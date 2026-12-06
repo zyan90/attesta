@@ -117,7 +117,8 @@ export function createClient(opts: ClientOptions) {
     },
     receipts: { get: (jobId: string) => call('GET', `/v1/receipts/${jobId}`) },
     policy: { get: () => call('GET', '/v1/policy'), set: (p: Record<string, unknown>) => call('PUT', '/v1/policy', p) },
-    credits: { list: (wallet: string) => call('GET', `/v1/credits/${wallet}`) },
+    /** Your own credits (needs sign-in); a wallet argument must be your own wallet. */
+    credits: { list: (wallet?: string) => call('GET', wallet ? `/v1/credits/${wallet}` : '/v1/credits') },
     providers: {
       register: (body: unknown) => call('POST', '/v1/providers/register', body, true),
       confirmBond: (agreement_id: string) => call('POST', '/v1/providers/me/bond', { agreement_id }, true),

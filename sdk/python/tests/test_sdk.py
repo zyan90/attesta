@@ -147,3 +147,14 @@ async def test_async_client(server):
         assert pv.allowed
         paid = await ac.x402.quote(w, sku="H100", gpus=1, trust_class="bonded_attested", hours=6)
         assert paid.payment.success
+
+
+def test_credits_are_private_to_the_wallet(server):
+    w = Wallet.create()
+    c = Client(server)
+    c.sign_in(w)
+    assert c.credits.list().wallet == w.address.lower()
+    assert c.credits.list(w.address).wallet == w.address.lower()
+    with pytest.raises(AttestaError) as e:
+        c.credits.list("0x" + "77" * 20)
+    assert e.value.code == "not_your_wallet"

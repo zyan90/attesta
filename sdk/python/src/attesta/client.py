@@ -145,8 +145,9 @@ class PolicyApi(_Namespace):
 
 
 class CreditsApi(_Namespace):
-    def list(self, wallet: str):
-        return self._send(Request("GET", f"/v1/credits/{wallet}", model=m.Credits))
+    def list(self, wallet: Optional[str] = None):
+        """Your own credits (needs sign-in); a wallet argument must be your own wallet."""
+        return self._send(Request("GET", f"/v1/credits/{wallet}" if wallet else "/v1/credits", model=m.Credits))
 
 
 class Providers(_Namespace):

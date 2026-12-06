@@ -12,7 +12,7 @@ import type { FakeBull } from '../settlement/fakeBull.ts';
 import type { X402Routes } from '../x402/routes.ts';
 import type { FakeChain } from '../x402/facilitator.ts';
 import { toRaw } from '../lib/money.ts';
-import { isAddress, utcMs } from '../lib/util.ts';
+import { forbidden, isAddress, sameAddr, utcMs } from '../lib/util.ts';
 import { LOCKED } from '../config.ts';
 
 interface Ctx {
@@ -121,7 +121,6 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
   add('POST', '/v1/quotes', ({ body }) => m.quoteView(m.createQuote(body)), { status: 201, limited: true });
   add('GET', '/v1/providers/:id', ({ params }) => m.getProvider(params.id!));
   add('GET', '/v1/receipts/:id', ({ params }) => m.receipt(params.id!));
-  add('GET', '/v1/credits/:wallet', ({ params }) => m.credits(params.wallet!));
 
   // ---------------------------------------------------------------- sign-in with wallet
   // unauthenticated and each challenge is stored: counted against the same per-client budget as the free endpoints
@@ -138,6 +137,13 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
   add('POST', '/v1/jobs/:id/funded', ({ params, body, caller }) => m.confirmFunded(caller(), params.id!, body ?? {}), { status: 202, idem: true });
   add('POST', '/v1/jobs/:id/close', ({ params, body, caller }) => m.close(caller(), params.id!, body?.preview_id, body?.reason), { status: 202, idem: true });
   add('POST', '/v1/jobs/:id/extend', ({ params, body, caller }) => m.extend(caller(), params.id!, body?.preview_id, Number(body?.extra_hours)), { idem: true });
+  // credits list job ids and refunds: only the signed-in wallet may read its own
+  add('GET', '/v1/credits', ({ caller }) => m.credits(caller().key.wallet));
+  add('GET', '/v1/credits/:wallet', ({ params, caller }) => {
+    const me = caller().key.wallet;
+    if (!sameAddr(params.wallet!, me)) throw forbidden('not_your_wallet', 'credits are visible only to the wallet they belong to');
+    return m.credits(me);
+  });
   add('GET', '/v1/policy', ({ caller }) => m.getPolicy(caller().key.wallet));
   add('PUT', '/v1/policy', ({ body, caller }) => m.setPolicy(caller(), body ?? {}));
 
