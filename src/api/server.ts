@@ -222,7 +222,7 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
         if (!limiter.allow(clientIp(req, m.d.cfg.trustedEdge, m.d.cfg.edgeClientIpHeader, m.d.cfg))) throw new AppError(429, 'rate_limited', `free requests are limited to ${m.d.cfg.freeRequestsPerMinute}/minute${x402 ? '; POST /x402/v1/quotes is pay-per-call and unlimited' : ''}`);
       };
       if (url.pathname === '/mcp') return await handleMcp(m, req, res, body, freeTier);
-      if (x402 && url.pathname.startsWith('/x402/') && (await x402.handle(req, res, url, body))) return;
+      if (x402 && url.pathname.startsWith('/x402/') && (await x402.handle(req, res, url, body, freeTier))) return;
       const route = routes.find((r) => r.method === req.method && r.re.test(url.pathname));
       if (!route) {
         const other = routes.some((r) => r.re.test(url.pathname));

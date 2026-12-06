@@ -520,6 +520,11 @@ export class Market {
 
   // ------------------------------------------------------------------ quotes and previews
   createQuote(req: { sku: Sku; gpus: number; trust_class: TrustClass; hours?: number; cap_usdg?: string; region?: string; offer_id?: string }): Quote {
+    return this.d.store.put(C.quotes, this.buildQuote(req));
+  }
+
+  /** Validates a quote request and prices it without storing anything (x402 checks a request this way before payment). */
+  buildQuote(req: { sku: Sku; gpus: number; trust_class: TrustClass; hours?: number; cap_usdg?: string; region?: string; offer_id?: string }): Quote {
     if (!req || typeof req !== 'object') throw bad('bad_request', 'JSON body required');
     if (!LOCKED.skus.includes(req.sku)) throw bad('bad_sku', `sku must be ${skuList('or')}`);
     const maxGpus = LOCKED.maxGpusPerSku[req.sku];
@@ -553,7 +558,7 @@ export class Market {
       createdAt: this.now,
       expiresAt: this.now + this.d.cfg.quoteTtlSeconds * 1000,
     };
-    return this.d.store.put(C.quotes, q);
+    return q;
   }
 
   quoteView(q: Quote) {
