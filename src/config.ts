@@ -72,8 +72,10 @@ export const LOCKED = {
     resumeSelector: '0x414000b5', // resume(uint256)
     // SDK repinned three times on 2026-12-01 (UTC), each time for code Attesta does not use (Relay's
     // native-ETH targets; Solana as a bridge destination; NEAR as a bridge destination plus multi-wallet
-    // agent links). Streams, createStream, approve, cancel/pause and the stream events are unchanged.
-    sdkSha256: '43805323e49e48b9bb88de135ddef1ba63001ea5f47b4900ec46888e592eb82f',
+    // agent links). Repinned 2026-12-06 (UTC): additions only (contract provenance checks, agreement events
+    // and receipts, dry runs, idempotency keys); no existing line changed. Streams, createStream, approve,
+    // cancel/pause, the stream events and the Robinhood contract pins are unchanged.
+    sdkSha256: 'e6a8c83917b448a6064ff21009e0026d732298f1207fde1ea65f051ecebcf346',
     /** Superseded pins (2026-11-30 .. 2026-12-01). Not used for new streams; kept for audit. */
     previous: {
       escrow: '0xd961cA37e339E14e0D3478383a252E218fe7aa4a',
