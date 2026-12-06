@@ -128,7 +128,7 @@ test('policy: loosening needs a fresh wallet signature; tightening does not; jun
   try {
     await w.buyer.client.policy.set({ hourlyCapUsdg: '50' });
     await assert.rejects(w.buyer.client.policy.set({ hourlyCapUsdg: '500' }), (e: any) => e.code === 'reauth_required');
-    const ch: any = await w.buyer.client.auth.challenge(w.buyer.signer.address);
+    const ch: any = await w.buyer.client.auth.policyChallenge(w.buyer.signer.address, { hourlyCapUsdg: '500' });
     const p: any = await w.buyer.client.policy.set({ hourlyCapUsdg: '500', reauth: { nonce: ch.nonce, signature: await w.buyer.signer.signText(ch.message) } });
     assert.equal(p.hourlyCapUsdg, '500');
     await assert.rejects(w.buyer.client.policy.set({ allowTrustClasses: ['made_up'] }), (e: any) => e.code === 'bad_policy');

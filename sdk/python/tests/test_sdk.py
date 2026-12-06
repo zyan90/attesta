@@ -105,7 +105,7 @@ def test_policy_tighten_and_loosen_with_reauth(server):
     with pytest.raises(AttestaError) as e:
         c.policy.set(hourlyCapUsdg="400")
     assert e.value.code == "reauth_required"
-    ch = c.auth.challenge(w.address)
+    ch = c.auth.policy_challenge(w.address, hourlyCapUsdg="400")
     assert c.policy.set(hourlyCapUsdg="400", reauth={"nonce": ch["nonce"], "signature": w.sign_text(ch["message"])}).hourlyCapUsdg == "400"
 
 

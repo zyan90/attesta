@@ -74,6 +74,11 @@ class Auth(_Namespace):
     def challenge(self, wallet: str, role: str = "buyer"):
         return self._send(Request("POST", "/v1/auth/challenge", {"wallet": wallet, "role": role}))
 
+    def policy_challenge(self, wallet: str, **changes: Any):
+        """To loosen a spend policy: a challenge naming exactly these changes (camelCase keys). Sign its
+        message and pass reauth={nonce, signature} to policy.set with the same changes."""
+        return self._send(Request("POST", "/v1/auth/challenge", {"wallet": wallet, "purpose": "loosen_policy", "changes": changes}))
+
 
 class Skus(_Namespace):
     def list(self):
@@ -134,7 +139,8 @@ class PolicyApi(_Namespace):
         return self._send(Request("GET", "/v1/policy", model=m.Policy))
 
     def set(self, **changes: Any):
-        """Tighten caps (camelCase keys, e.g. hourlyCapUsdg="50"). Loosening needs reauth={nonce, signature}."""
+        """Tighten caps (camelCase keys, e.g. hourlyCapUsdg="50"). Loosening needs reauth={nonce, signature}
+        from auth.policy_challenge(wallet, **the_same_changes)."""
         return self._send(Request("PUT", "/v1/policy", changes, model=m.Policy))
 
 

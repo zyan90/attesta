@@ -94,6 +94,8 @@ export function createClient(opts: ClientOptions) {
     auth: {
       /** Sign-in with wallet: sign `message` with personal_sign, then call login. */
       challenge: (wallet: string, role: 'buyer' | 'provider' = 'buyer') => call<{ nonce: string; message: string }>('POST', '/v1/auth/challenge', { wallet, role }),
+      /** To loosen a spend policy: a challenge naming exactly these changes; sign it and pass reauth to policy.set. */
+      policyChallenge: (wallet: string, changes: Record<string, unknown>) => call<{ nonce: string; message: string }>('POST', '/v1/auth/challenge', { wallet, purpose: 'loosen_policy', changes }),
       login: async (nonce: string, signature: string, label?: string) => {
         const r = await call<{ api_key: string; wallet: string }>('POST', '/v1/auth/login', { nonce, signature, label });
         apiKey = r.api_key;

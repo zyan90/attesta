@@ -2,6 +2,7 @@
 // Every POST that moves money or inventory needs an Idempotency-Key; replays return the
 // stored response.
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { AppError, bad, conflict, sha256 } from '../lib/util.ts';
 import type { Market, Caller } from '../engine/market.ts';
 import type { Preview } from '../domain/types.ts';
@@ -124,7 +125,8 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
 
   // ---------------------------------------------------------------- sign-in with wallet
   // unauthenticated and each challenge is stored: counted against the same per-client budget as the free endpoints
-  add('POST', '/v1/auth/challenge', ({ body }) => m.challenge(body?.wallet, body?.role === 'provider' ? 'provider' : 'buyer'), { limited: true });
+  // purpose "loosen_policy" + changes: a challenge that approves exactly those policy changes (never a sign-in)
+  add('POST', '/v1/auth/challenge', ({ body }) => m.challenge(body?.wallet, body?.role === 'provider' ? 'provider' : 'buyer', body?.purpose === 'loosen_policy' ? { changes: body?.changes } : undefined), { limited: true });
   add('POST', '/v1/auth/login', ({ body }) => m.login(body?.nonce, body?.signature, body?.label), { status: 201, limited: true });
 
   // ---------------------------------------------------------------- buyer spend path (preview mandatory)
@@ -201,13 +203,13 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
         res.setHeader('vary', 'Origin');
         res.setHeader('access-control-expose-headers', CORS_EXPOSE_HEADERS);
         if (req.method === 'OPTIONS') {
-          return void res.writeHead(204, { 'access-control-allow-methods': 'GET, POST, OPTIONS', 'access-control-allow-headers': CORS_ALLOW_HEADERS, 'access-control-max-age': '600' }).end();
+          return void res.writeHead(204, { 'access-control-allow-methods': 'GET, POST, PUT, OPTIONS', 'access-control-allow-headers': CORS_ALLOW_HEADERS, 'access-control-max-age': '600' }).end();
         }
       }
       // metrics for the operator: off unless METRICS_TOKEN is set, then bearer-protected
       if (req.method === 'GET' && url.pathname === '/metrics') {
         const want = m.d.cfg.metricsToken;
-        if (!want || bearer(req) !== want || !m.d.obs) return send(404, { error: { code: 'not_found', message: 'GET /metrics' } });
+        if (!want || !sameSecret(bearer(req), want) || !m.d.obs) return send(404, { error: { code: 'not_found', message: 'GET /metrics' } });
         res.writeHead(200, { 'content-type': 'text/plain; version=0.0.4', 'cache-control': 'no-store' });
         return void res.end(m.d.obs.metricsText());
       }
@@ -274,6 +276,12 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
     }
   }
   return { handle, server: () => createServer((req, res) => void handle(req, res)) };
+}
+
+/** Constant-time comparison of a presented secret with the expected one (compares SHA-256 digests). */
+export function sameSecret(got: string | undefined, want: string): boolean {
+  const d = (s: string) => createHash('sha256').update(s).digest();
+  return typeof got === 'string' && timingSafeEqual(d(got), d(want));
 }
 
 export function bearer(req: IncomingMessage): string | undefined {

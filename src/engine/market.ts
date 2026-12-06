@@ -34,6 +34,8 @@ const C = { jobs: 'jobs', quotes: 'quotes', previews: 'previews', providers: 'pr
 const METER_GRACE_S = 90;
 /** How long a request waits for another instance to release a job/node lock before answering 409. */
 const LOCK_WAIT_MS = 10_000;
+/** Policy changes as signed and compared: keys sorted, values as validated. */
+const canonicalChanges = (c: Partial<Policy>) => JSON.stringify(Object.fromEntries(Object.entries(c).sort(([a], [b]) => a.localeCompare(b))));
 /** Spend previews one wallet may create per hour (close previews are never limited: closing only stops spending). */
 export const PREVIEWS_PER_HOUR = 120;
 /** A failover candidate was taken by someone else between listing and taking it: try the next one. */
@@ -140,17 +142,31 @@ export class Market {
   }
 
   // ------------------------------------------------------------------ auth (sign-in with wallet)
-  challenge(wallet: string, kind: 'buyer' | 'provider' = 'buyer') {
+  /**
+   * A message for the wallet to sign. Sign-in by default. With `loosen`, a policy-change challenge
+   * instead: its message states the exact changes, it only approves those changes on PUT /v1/policy,
+   * and it can never be used to sign in (nor a sign-in message to loosen a policy).
+   */
+  challenge(wallet: string, kind: 'buyer' | 'provider' = 'buyer', loosen?: { changes: unknown }) {
     if (!isAddress(wallet)) throw bad('bad_wallet', 'wallet must be a 0x address');
     const nonce = randomBytes(16).toString('hex');
-    const message = `Attesta sign-in\nWallet: ${wallet}\nRole: ${kind}\nChain ID: ${LOCKED.chainId}\nNonce: ${nonce}\nIssued At: ${new Date(this.now).toISOString()}`;
+    const tail = `Chain ID: ${LOCKED.chainId}\nNonce: ${nonce}\nIssued At: ${new Date(this.now).toISOString()}`;
+    if (loosen) {
+      const changes = canonicalChanges(this.policyChanges(loosen.changes));
+      if (changes === '{}') throw bad('bad_policy', 'changes must name at least one policy field');
+      const message = `Attesta: loosen spend policy\nWallet: ${wallet}\nChanges: ${changes}\n${tail}`;
+      this.d.store.put(C.challenges, { id: nonce, wallet, kind, purpose: 'loosen_policy', changes, message, expiresAt: this.now + 10 * 60_000 });
+      return { nonce, message };
+    }
+    const message = `Attesta sign-in\nWallet: ${wallet}\nRole: ${kind}\n${tail}`;
     this.d.store.put(C.challenges, { id: nonce, wallet, kind, message, expiresAt: this.now + 10 * 60_000 });
     return { nonce, message };
   }
 
   async login(nonce: string, signature: string, label = 'default') {
-    const ch = this.d.store.get<{ id: string; wallet: string; kind: 'buyer' | 'provider'; message: string; expiresAt: number }>(C.challenges, nonce);
+    const ch = this.d.store.get<{ id: string; wallet: string; kind: 'buyer' | 'provider'; purpose?: string; message: string; expiresAt: number }>(C.challenges, nonce);
     if (!ch || ch.expiresAt < this.now) throw bad('challenge_expired', 'sign-in challenge missing or expired');
+    if (ch.purpose) throw bad('wrong_challenge', 'this challenge approves a policy change; get a sign-in challenge to sign in');
     if (!(await verifyText(ch.message, signature, ch.wallet))) throw forbidden('bad_signature', 'signature does not match wallet');
     this.d.store.delete(C.challenges, nonce);
     const secret = `atk_${randomBytes(24).toString('base64url')}`;
@@ -186,6 +202,25 @@ export class Market {
    */
   async setPolicy(caller: Caller, input: Record<string, unknown>): Promise<Policy> {
     const cur = this.getPolicy(caller.key.wallet);
+    const next = this.policyChanges(input);
+    if (!isTightening(cur, next)) {
+      const re = input.reauth as { nonce?: string; signature?: string } | undefined;
+      const how = 'loosening a policy needs a fresh wallet signature: POST /v1/auth/challenge { wallet, purpose: "loosen_policy", changes } for exactly these changes, sign its message, and pass reauth: { nonce, signature }';
+      if (!re?.nonce || !re.signature) throw forbidden('reauth_required', how);
+      const ch = this.d.store.get<{ id: string; wallet: string; purpose?: string; changes?: string; message: string; expiresAt: number }>(C.challenges, re.nonce);
+      if (!ch || ch.expiresAt < this.now || !sameAddr(ch.wallet, caller.key.wallet)) throw forbidden('reauth_required', 'reauth challenge missing or expired');
+      // a sign-in signature never approves a policy change, and an approval covers only the changes it names
+      if (ch.purpose !== 'loosen_policy' || ch.changes !== canonicalChanges(next)) throw forbidden('reauth_required', `the signed challenge does not approve these changes; ${how}`);
+      if (!(await verifyText(ch.message, re.signature, ch.wallet))) throw forbidden('bad_signature', 'reauth signature does not match wallet');
+      this.d.store.delete(C.challenges, re.nonce);
+    }
+    const merged: Policy = { ...cur, ...next, id: cur.id, requirePreview: true };
+    return this.d.store.put(C.policies, merged);
+  }
+
+  /** The policy fields a caller asked to change, validated (unknown keys such as reauth are ignored). */
+  private policyChanges(raw: unknown): Partial<Policy> {
+    const input = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
     const next: Partial<Policy> = {};
     const money = ['hourlyCapUsdg', 'sessionCapUsdg', 'dailyCapUsdg', 'maxUsdgPerJob'] as const;
     for (const k of money) {
@@ -212,16 +247,7 @@ export class Market {
       if (!Array.isArray(v) || !v.every((t) => (LOCKED.skus as readonly string[]).includes(t))) throw bad('bad_policy', 'allowSkus has an unknown SKU');
       next.allowSkus = v as Sku[];
     }
-    if (!isTightening(cur, next)) {
-      const re = input.reauth as { nonce?: string; signature?: string } | undefined;
-      if (!re?.nonce || !re.signature) throw forbidden('reauth_required', 'loosening a policy needs a fresh wallet signature (reauth: { nonce, signature })');
-      const ch = this.d.store.get<{ id: string; wallet: string; message: string; expiresAt: number }>(C.challenges, re.nonce);
-      if (!ch || ch.expiresAt < this.now || !sameAddr(ch.wallet, caller.key.wallet)) throw forbidden('reauth_required', 'reauth challenge missing or expired');
-      if (!(await verifyText(ch.message, re.signature, ch.wallet))) throw forbidden('bad_signature', 'reauth signature does not match wallet');
-      this.d.store.delete(C.challenges, re.nonce);
-    }
-    const merged: Policy = { ...cur, ...next, id: cur.id, requirePreview: true };
-    return this.d.store.put(C.policies, merged);
+    return next;
   }
 
   // ------------------------------------------------------------------ providers
