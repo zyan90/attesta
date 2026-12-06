@@ -58,8 +58,9 @@ export class X402Routes {
         description: `Attesta: bind a 60-second quote for attested ${LOCKED.skus.join('/')} GPU time, paid in USDG`,
         bazaar: { body: { sku: 'H100', gpus: 1, trust_class: 'bonded_attested', hours: 6 }, output: { quote_id: 'qt_…', line_items: { totalUsdg: '12.36' }, max_exposure_usdg: '0.515' } },
         prepare: async (body, mk) => {
-          const q = mk.createQuote(body ?? {});
-          return async (payer) => ({ ...mk.quoteView(q), paid_by: payer });
+          // validate only: nothing is stored until the payment has settled
+          mk.buildQuote(body ?? {});
+          return async (payer) => ({ ...mk.quoteView(mk.createQuote(body ?? {})), paid_by: payer });
         },
       },
       {
@@ -115,8 +116,11 @@ export class X402Routes {
     return { x402Version: X402_VERSION, items: items.slice(offset, offset + limit), pagination: { limit, offset, total: items.length } };
   }
 
-  /** Returns true if it handled the request. */
-  async handle(req: IncomingMessage, res: ServerResponse, url: URL, body: unknown): Promise<boolean> {
+  /**
+   * Returns true if it handled the request. `freeTier` (throws 429) is applied to every request without a
+   * PAYMENT-SIGNATURE: unpaid calls share the free-tier budget; paid calls stay unlimited.
+   */
+  async handle(req: IncomingMessage, res: ServerResponse, url: URL, body: unknown, freeTier?: () => void): Promise<boolean> {
     // Date = the facilitator's authoritative time (chain time when live): clients sign against it
     const date = new Date((await this.f.time()) * 1000).toUTCString();
     const json = (status: number, payload: unknown, headers: Record<string, string> = {}) => {
@@ -134,10 +138,12 @@ export class X402Routes {
       return true;
     }
     try {
+      const header = req.headers[H.signature];
+      const paying = typeof header === 'string' && !!header;
+      if (!paying) freeTier?.();
       // 1. validate and prepare: a request we cannot serve fails before any payment
       const fulfil = await route.prepare(body, this.m);
-      const header = req.headers[H.signature];
-      if (typeof header !== 'string' || !header) {
+      if (!paying) {
         const pr = this.paymentRequired(route, 'PAYMENT-SIGNATURE header is required');
         json(402, pr, { 'PAYMENT-REQUIRED': b64(pr) });
         return true;
@@ -169,6 +175,13 @@ export class X402Routes {
       }
       // 3. settle on chain before serving
       const s = await this.f.settle(payload);
+      if (!s.success && s.errorReason === 'settlement_pending' && s.transaction) {
+        // broadcast but not confirmed in time: it may still be mined, so keep it for a refund check
+        this.m.d.store.put('x402_unfulfilled', { id: s.transaction, payer: v.payer, path: route.path, amount: req2.amount, error: 'settlement pending: not confirmed in time; not fulfilled', pending: true, at: this.m.now });
+        this.m.log(`x402 settlement pending, not fulfilled ${s.transaction}: recorded for a refund check`);
+        json(402, { error: { code: s.errorReason, message: `payment ${s.transaction} was not confirmed in time; nothing was served and it is recorded for a refund if it is mined`, transaction: s.transaction } }, { 'PAYMENT-RESPONSE': b64(s) });
+        return true;
+      }
       if (!s.success) {
         json(402, { error: { code: s.errorReason, message: 'payment settlement failed', transaction: s.transaction } }, { 'PAYMENT-RESPONSE': b64(s) });
         return true;

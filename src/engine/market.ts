@@ -34,6 +34,10 @@ const C = { jobs: 'jobs', quotes: 'quotes', previews: 'previews', providers: 'pr
 const METER_GRACE_S = 90;
 /** How long a request waits for another instance to release a job/node lock before answering 409. */
 const LOCK_WAIT_MS = 10_000;
+/** Policy changes as signed and compared: keys sorted, values as validated. */
+const canonicalChanges = (c: Partial<Policy>) => JSON.stringify(Object.fromEntries(Object.entries(c).sort(([a], [b]) => a.localeCompare(b))));
+/** Spend previews one wallet may create per hour (close previews are never limited: closing only stops spending). */
+export const PREVIEWS_PER_HOUR = 120;
 /** A failover candidate was taken by someone else between listing and taking it: try the next one. */
 class NodeTaken extends Error {}
 
@@ -138,17 +142,31 @@ export class Market {
   }
 
   // ------------------------------------------------------------------ auth (sign-in with wallet)
-  challenge(wallet: string, kind: 'buyer' | 'provider' = 'buyer') {
+  /**
+   * A message for the wallet to sign. Sign-in by default. With `loosen`, a policy-change challenge
+   * instead: its message states the exact changes, it only approves those changes on PUT /v1/policy,
+   * and it can never be used to sign in (nor a sign-in message to loosen a policy).
+   */
+  challenge(wallet: string, kind: 'buyer' | 'provider' = 'buyer', loosen?: { changes: unknown }) {
     if (!isAddress(wallet)) throw bad('bad_wallet', 'wallet must be a 0x address');
     const nonce = randomBytes(16).toString('hex');
-    const message = `Attesta sign-in\nWallet: ${wallet}\nRole: ${kind}\nChain ID: ${LOCKED.chainId}\nNonce: ${nonce}\nIssued At: ${new Date(this.now).toISOString()}`;
+    const tail = `Chain ID: ${LOCKED.chainId}\nNonce: ${nonce}\nIssued At: ${new Date(this.now).toISOString()}`;
+    if (loosen) {
+      const changes = canonicalChanges(this.policyChanges(loosen.changes));
+      if (changes === '{}') throw bad('bad_policy', 'changes must name at least one policy field');
+      const message = `Attesta: loosen spend policy\nWallet: ${wallet}\nChanges: ${changes}\n${tail}`;
+      this.d.store.put(C.challenges, { id: nonce, wallet, kind, purpose: 'loosen_policy', changes, message, expiresAt: this.now + 10 * 60_000 });
+      return { nonce, message };
+    }
+    const message = `Attesta sign-in\nWallet: ${wallet}\nRole: ${kind}\n${tail}`;
     this.d.store.put(C.challenges, { id: nonce, wallet, kind, message, expiresAt: this.now + 10 * 60_000 });
     return { nonce, message };
   }
 
   async login(nonce: string, signature: string, label = 'default') {
-    const ch = this.d.store.get<{ id: string; wallet: string; kind: 'buyer' | 'provider'; message: string; expiresAt: number }>(C.challenges, nonce);
+    const ch = this.d.store.get<{ id: string; wallet: string; kind: 'buyer' | 'provider'; purpose?: string; message: string; expiresAt: number }>(C.challenges, nonce);
     if (!ch || ch.expiresAt < this.now) throw bad('challenge_expired', 'sign-in challenge missing or expired');
+    if (ch.purpose) throw bad('wrong_challenge', 'this challenge approves a policy change; get a sign-in challenge to sign in');
     if (!(await verifyText(ch.message, signature, ch.wallet))) throw forbidden('bad_signature', 'signature does not match wallet');
     this.d.store.delete(C.challenges, nonce);
     const secret = `atk_${randomBytes(24).toString('base64url')}`;
@@ -184,6 +202,25 @@ export class Market {
    */
   async setPolicy(caller: Caller, input: Record<string, unknown>): Promise<Policy> {
     const cur = this.getPolicy(caller.key.wallet);
+    const next = this.policyChanges(input);
+    if (!isTightening(cur, next)) {
+      const re = input.reauth as { nonce?: string; signature?: string } | undefined;
+      const how = 'loosening a policy needs a fresh wallet signature: POST /v1/auth/challenge { wallet, purpose: "loosen_policy", changes } for exactly these changes, sign its message, and pass reauth: { nonce, signature }';
+      if (!re?.nonce || !re.signature) throw forbidden('reauth_required', how);
+      const ch = this.d.store.get<{ id: string; wallet: string; purpose?: string; changes?: string; message: string; expiresAt: number }>(C.challenges, re.nonce);
+      if (!ch || ch.expiresAt < this.now || !sameAddr(ch.wallet, caller.key.wallet)) throw forbidden('reauth_required', 'reauth challenge missing or expired');
+      // a sign-in signature never approves a policy change, and an approval covers only the changes it names
+      if (ch.purpose !== 'loosen_policy' || ch.changes !== canonicalChanges(next)) throw forbidden('reauth_required', `the signed challenge does not approve these changes; ${how}`);
+      if (!(await verifyText(ch.message, re.signature, ch.wallet))) throw forbidden('bad_signature', 'reauth signature does not match wallet');
+      this.d.store.delete(C.challenges, re.nonce);
+    }
+    const merged: Policy = { ...cur, ...next, id: cur.id, requirePreview: true };
+    return this.d.store.put(C.policies, merged);
+  }
+
+  /** The policy fields a caller asked to change, validated (unknown keys such as reauth are ignored). */
+  private policyChanges(raw: unknown): Partial<Policy> {
+    const input = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
     const next: Partial<Policy> = {};
     const money = ['hourlyCapUsdg', 'sessionCapUsdg', 'dailyCapUsdg', 'maxUsdgPerJob'] as const;
     for (const k of money) {
@@ -210,16 +247,7 @@ export class Market {
       if (!Array.isArray(v) || !v.every((t) => (LOCKED.skus as readonly string[]).includes(t))) throw bad('bad_policy', 'allowSkus has an unknown SKU');
       next.allowSkus = v as Sku[];
     }
-    if (!isTightening(cur, next)) {
-      const re = input.reauth as { nonce?: string; signature?: string } | undefined;
-      if (!re?.nonce || !re.signature) throw forbidden('reauth_required', 'loosening a policy needs a fresh wallet signature (reauth: { nonce, signature })');
-      const ch = this.d.store.get<{ id: string; wallet: string; message: string; expiresAt: number }>(C.challenges, re.nonce);
-      if (!ch || ch.expiresAt < this.now || !sameAddr(ch.wallet, caller.key.wallet)) throw forbidden('reauth_required', 'reauth challenge missing or expired');
-      if (!(await verifyText(ch.message, re.signature, ch.wallet))) throw forbidden('bad_signature', 'reauth signature does not match wallet');
-      this.d.store.delete(C.challenges, re.nonce);
-    }
-    const merged: Policy = { ...cur, ...next, id: cur.id, requirePreview: true };
-    return this.d.store.put(C.policies, merged);
+    return next;
   }
 
   // ------------------------------------------------------------------ providers
@@ -520,6 +548,11 @@ export class Market {
 
   // ------------------------------------------------------------------ quotes and previews
   createQuote(req: { sku: Sku; gpus: number; trust_class: TrustClass; hours?: number; cap_usdg?: string; region?: string; offer_id?: string }): Quote {
+    return this.d.store.put(C.quotes, this.buildQuote(req));
+  }
+
+  /** Validates a quote request and prices it without storing anything (x402 checks a request this way before payment). */
+  buildQuote(req: { sku: Sku; gpus: number; trust_class: TrustClass; hours?: number; cap_usdg?: string; region?: string; offer_id?: string }): Quote {
     if (!req || typeof req !== 'object') throw bad('bad_request', 'JSON body required');
     if (!LOCKED.skus.includes(req.sku)) throw bad('bad_sku', `sku must be ${skuList('or')}`);
     const maxGpus = LOCKED.maxGpusPerSku[req.sku];
@@ -553,7 +586,7 @@ export class Market {
       createdAt: this.now,
       expiresAt: this.now + this.d.cfg.quoteTtlSeconds * 1000,
     };
-    return this.d.store.put(C.quotes, q);
+    return q;
   }
 
   quoteView(q: Quote) {
@@ -600,7 +633,10 @@ export class Market {
     // launches that never got funded (expired/blocked) spent nothing and don't count against caps
     const mine = this.d.store.list<Job>(C.jobs, (j) => sameAddr(j.buyer, caller.key.wallet) && j.state !== 'expired' && j.state !== 'blocked');
     const session = sum(...mine.filter((j) => j.apiKeyId === caller.key.id).map((j) => toRaw(j.authorizedUsdg)));
-    const daily = sum(...mine.filter((j) => this.now - j.createdAt < 86_400_000).map((j) => toRaw(j.authorizedUsdg)));
+    // the daily cap counts each authorization (launch, extension, failover) by when it was made, so
+    // extending a job launched yesterday still counts today; jobs from before this record count by launch time
+    const auths = (j: Job) => j.authorizations ?? [{ at: j.createdAt, usdg: j.authorizedUsdg }];
+    const daily = sum(...mine.flatMap((j) => auths(j).filter((a) => this.now - a.at < 86_400_000).map((a) => toRaw(a.usdg))));
     const mutations = this.d.store.list<{ id: string; wallet: string; at: number }>(C.mutations, (m) => sameAddr(m.wallet, caller.key.wallet) && this.now - m.at < 3_600_000).length;
     return { session, daily, mutations };
   }
@@ -628,6 +664,10 @@ export class Market {
 
   async preview(caller: Caller, req: { action: PreviewAction; quote_id?: string; job_id?: string; extra_hours?: number }): Promise<Preview> {
     if (!['reserve', 'launch', 'extend', 'close'].includes(req.action)) throw bad('bad_action', 'action must be reserve, launch, extend or close');
+    if (req.action !== 'close') {
+      const recent = this.d.store.list<Preview>(C.previews, (p) => sameAddr(p.wallet, caller.key.wallet) && p.action !== 'close' && this.now - p.createdAt < 3_600_000).length;
+      if (recent >= PREVIEWS_PER_HOUR) throw new AppError(429, 'rate_limited', `at most ${PREVIEWS_PER_HOUR} spend previews per hour per wallet (closing a job is never limited)`);
+    }
     const policy = this.getPolicy(caller.key.wallet);
     const spent = this.spendSoFar(caller);
     const { sanctioned, geoBlocked } = await this.screenBuyer(caller.key.wallet, caller.country);
@@ -835,6 +875,7 @@ export class Market {
       intervalSeconds: q.intervalSeconds,
       plannedIntervals: q.plannedIntervals,
       authorizedUsdg: q.lineItems.totalUsdg,
+      authorizations: [{ at: this.now, usdg: q.lineItems.totalUsdg }],
       policyHash: preview.policyHash,
       previewIds: [preview.id],
       quoteId: q.id,
@@ -1093,7 +1134,7 @@ export class Market {
       const n = job.streams.filter((s) => s.kind === 'fee').length;
       const feeStream = await this.prepareStream(job, `fee:${n}`, this.d.cfg.treasuryAddress, pl.lineItems.attestaFeeUsdg, add * job.intervalSeconds);
       job.plannedIntervals += add;
-      job.authorizedUsdg = fromRaw(toRaw(job.authorizedUsdg) + toRaw(pl.lineItems.totalUsdg));
+      this.authorize(job, toRaw(pl.lineItems.totalUsdg));
       job.previewIds.push(pv.id);
       job.streams.push(feeStream);
       // if the job is waiting at a verified interval with nothing open, open the next one now
@@ -1103,6 +1144,13 @@ export class Market {
       this.recordMutation(caller, 'extend');
       return this.jobView(job);
     });
+  }
+
+  /** Adds to what the job is authorized to spend, recording when (for the daily cap). */
+  private authorize(job: Job, amount: Raw) {
+    job.authorizations ??= [{ at: job.createdAt, usdg: job.authorizedUsdg }];
+    job.authorizations.push({ at: this.now, usdg: fromRaw(amount) });
+    job.authorizedUsdg = fromRaw(toRaw(job.authorizedUsdg) + amount);
   }
 
   /** Extension priced at the job's exact per-interval amount, identical in preview and execution. */
@@ -1136,12 +1184,30 @@ export class Market {
         this.log(`listing refresh ${p.id} failed: ${(e as Error).message}`);
       }
     }
+    // housekeeping, at most every 10 minutes (each pass reads whole collections)
+    if (this.now - this.lastHousekeeping >= 600_000) {
+      this.lastHousekeeping = this.now;
+      this.housekeeping();
+    }
+    this.d.store.pruneHits(Math.floor(this.now / 60_000) - 2); // free-tier rate-limit windows
+  }
+
+  private lastHousekeeping = Number.NEGATIVE_INFINITY;
+  /**
+   * Deletes records nothing needs any more: expired challenges; quotes, spend-action counts, unused
+   * previews, idempotency replies and x402 nonce claims older than a day. Used previews are kept
+   * (jobs and receipts cite them); x402 refund records are never deleted. An x402 nonce can be dropped
+   * after a day: its signed deadline has long passed, and Permit2 itself refuses a used nonce.
+   */
+  housekeeping() {
     for (const c of this.d.store.list<{ id: string; expiresAt: number }>(C.challenges, (x) => x.expiresAt < this.now)) this.d.store.delete(C.challenges, c.id);
-    // housekeeping: expired quotes and rate-limit records older than a day (previews are kept: receipts cite them)
     const day = 86_400_000;
     for (const q of this.d.store.list<Quote>(C.quotes, (x) => x.expiresAt < this.now - day)) this.d.store.delete(C.quotes, q.id);
     for (const m of this.d.store.list<{ id: string; at: number }>(C.mutations, (x) => x.at < this.now - day)) this.d.store.delete(C.mutations, m.id);
-    this.d.store.pruneHits(Math.floor(this.now / 60_000) - 2); // free-tier rate-limit windows
+    for (const p of this.d.store.list<Preview>(C.previews, (x) => !x.usedAt && x.expiresAt < this.now - day)) this.d.store.delete(C.previews, p.id);
+    // an idempotency reply without a time predates this cleanup: old enough to go
+    for (const r of this.d.store.list<{ id: string; at?: number }>('idempotency', (x) => (x.at ?? 0) < this.now - day)) this.d.store.delete('idempotency', r.id);
+    for (const n of this.d.store.list<{ id: string; at: number }>('x402_nonces', (x) => x.at < this.now - day)) this.d.store.delete('x402_nonces', n.id);
   }
 
   tickJob(id: string) {
@@ -1309,7 +1375,7 @@ export class Market {
     }
     if (job.state === 'paused' || job.state === 'degraded') transition(job, 'failover', 'attesta', `${reason}; moving to ${next.provider_id}`, this.now);
     job.failovers.push({ from: job.providerId, to: np.id, at: this.now, reason });
-    if (extra > 0n) job.authorizedUsdg = fromRaw(toRaw(job.authorizedUsdg) + extra);
+    if (extra > 0n) this.authorize(job, extra);
     job.providerId = np.id;
     job.nodeId = next.node_id;
     job.attestationNonce = randomBytes(16).toString('hex');

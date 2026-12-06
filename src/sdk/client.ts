@@ -94,6 +94,8 @@ export function createClient(opts: ClientOptions) {
     auth: {
       /** Sign-in with wallet: sign `message` with personal_sign, then call login. */
       challenge: (wallet: string, role: 'buyer' | 'provider' = 'buyer') => call<{ nonce: string; message: string }>('POST', '/v1/auth/challenge', { wallet, role }),
+      /** To loosen a spend policy: a challenge naming exactly these changes; sign it and pass reauth to policy.set. */
+      policyChallenge: (wallet: string, changes: Record<string, unknown>) => call<{ nonce: string; message: string }>('POST', '/v1/auth/challenge', { wallet, purpose: 'loosen_policy', changes }),
       login: async (nonce: string, signature: string, label?: string) => {
         const r = await call<{ api_key: string; wallet: string }>('POST', '/v1/auth/login', { nonce, signature, label });
         apiKey = r.api_key;
@@ -115,7 +117,8 @@ export function createClient(opts: ClientOptions) {
     },
     receipts: { get: (jobId: string) => call('GET', `/v1/receipts/${jobId}`) },
     policy: { get: () => call('GET', '/v1/policy'), set: (p: Record<string, unknown>) => call('PUT', '/v1/policy', p) },
-    credits: { list: (wallet: string) => call('GET', `/v1/credits/${wallet}`) },
+    /** Your own credits (needs sign-in); a wallet argument must be your own wallet. */
+    credits: { list: (wallet?: string) => call('GET', wallet ? `/v1/credits/${wallet}` : '/v1/credits') },
     providers: {
       register: (body: unknown) => call('POST', '/v1/providers/register', body, true),
       confirmBond: (agreement_id: string) => call('POST', '/v1/providers/me/bond', { agreement_id }, true),

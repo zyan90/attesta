@@ -254,3 +254,75 @@ test('a sanctioned or geo-blocked payer is refused after verify and before settl
     await w.close();
   }
 });
+
+test('an unpaid x402 quote stores nothing; only a settled payment creates the quote', async () => {
+  const w = await x402World();
+  const chain = w.app.x402Chain!;
+  try {
+    await w.addProvider();
+    const store = w.app.market.d.store;
+    const before = store.list('quotes').length;
+    for (let i = 0; i < 3; i++) assert.equal((await unpaid(w, '/x402/v1/quotes', QUOTE)).r.status, 402);
+    assert.equal(store.list('quotes').length, before, 'a 402 leaves no quote behind');
+    const agent = signerFromKey(undefined, { allowEphemeral: true });
+    chain.fund(agent.address, 5_000_000n);
+    const { required } = await unpaid(w, '/x402/v1/quotes', QUOTE);
+    const payload = await createPaymentPayload(agent, required!, required!.accepts[0]!, Math.floor(w.clock.now() / 1000));
+    const r = await paidRaw(w, '/x402/v1/quotes', QUOTE, b64(payload));
+    assert.equal(r.status, 200);
+    const body: any = await r.json();
+    assert.equal(store.list('quotes').length, before + 1);
+    assert.ok(store.get('quotes', body.quote_id), 'the paid quote is stored and usable');
+  } finally {
+    await w.close();
+  }
+});
+
+test('unpaid x402 calls share the free-tier limit; paid calls are not limited', async () => {
+  const w = await x402World();
+  const chain = w.app.x402Chain!;
+  try {
+    const prov = await w.addProvider();
+    const agent = signerFromKey(undefined, { allowEphemeral: true });
+    chain.fund(agent.address, 5_000_000n);
+    const { required } = await unpaid(w, '/x402/v1/quotes', QUOTE);
+    w.app.cfg.freeRequestsPerMinute = 2;
+    w.clock.advance(61);
+    await prov.client.providers.heartbeat([{ node_id: prov.nodeId, available: true }]);
+    const codes: number[] = [];
+    for (let i = 0; i < 3; i++) codes.push((await unpaid(w, '/x402/v1/quotes', QUOTE)).r.status);
+    assert.deepEqual(codes, [402, 402, 429]);
+    const payload = await createPaymentPayload(agent, required!, required!.accepts[0]!, Math.floor(w.clock.now() / 1000));
+    assert.equal((await paidRaw(w, '/x402/v1/quotes', QUOTE, b64(payload))).status, 200, 'paying is never rate-limited');
+  } finally {
+    await w.close();
+  }
+});
+
+test('a settlement broadcast but not confirmed in time is recorded for a refund check and nothing is served', async () => {
+  const w = await x402World();
+  const chain = w.app.x402Chain!;
+  try {
+    await w.addProvider();
+    const agent = signerFromKey(undefined, { allowEphemeral: true });
+    chain.fund(agent.address, 5_000_000n);
+    chain.settle = async () => {
+      throw Object.assign(new Error('settlement unconfirmed: timeout'), { hash: '0x' + 'ab'.repeat(32), pending: true });
+    };
+    const { required } = await unpaid(w, '/x402/v1/quotes', QUOTE);
+    const before = w.app.market.d.store.list('quotes').length;
+    const payload = await createPaymentPayload(agent, required!, required!.accepts[0]!, Math.floor(w.clock.now() / 1000));
+    const r = await paidRaw(w, '/x402/v1/quotes', QUOTE, b64(payload));
+    assert.equal(r.status, 402);
+    const body: any = await r.json();
+    assert.equal(body.error.code, 'settlement_pending');
+    const rec: any = w.app.market.d.store.get('x402_unfulfilled', '0x' + 'ab'.repeat(32));
+    assert.ok(rec, 'recorded for a refund check');
+    assert.equal(rec.pending, true);
+    assert.equal(rec.payer.toLowerCase(), agent.address.toLowerCase());
+    assert.equal(rec.amount, required!.accepts[0]!.amount);
+    assert.equal(w.app.market.d.store.list('quotes').length, before, 'nothing served');
+  } finally {
+    await w.close();
+  }
+});

@@ -2,6 +2,7 @@
 // Every POST that moves money or inventory needs an Idempotency-Key; replays return the
 // stored response.
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { AppError, bad, conflict, sha256 } from '../lib/util.ts';
 import type { Market, Caller } from '../engine/market.ts';
 import type { Preview } from '../domain/types.ts';
@@ -11,7 +12,7 @@ import type { FakeBull } from '../settlement/fakeBull.ts';
 import type { X402Routes } from '../x402/routes.ts';
 import type { FakeChain } from '../x402/facilitator.ts';
 import { toRaw } from '../lib/money.ts';
-import { isAddress, utcMs } from '../lib/util.ts';
+import { forbidden, isAddress, sameAddr, utcMs } from '../lib/util.ts';
 import { LOCKED } from '../config.ts';
 
 interface Ctx {
@@ -120,11 +121,11 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
   add('POST', '/v1/quotes', ({ body }) => m.quoteView(m.createQuote(body)), { status: 201, limited: true });
   add('GET', '/v1/providers/:id', ({ params }) => m.getProvider(params.id!));
   add('GET', '/v1/receipts/:id', ({ params }) => m.receipt(params.id!));
-  add('GET', '/v1/credits/:wallet', ({ params }) => m.credits(params.wallet!));
 
   // ---------------------------------------------------------------- sign-in with wallet
   // unauthenticated and each challenge is stored: counted against the same per-client budget as the free endpoints
-  add('POST', '/v1/auth/challenge', ({ body }) => m.challenge(body?.wallet, body?.role === 'provider' ? 'provider' : 'buyer'), { limited: true });
+  // purpose "loosen_policy" + changes: a challenge that approves exactly those policy changes (never a sign-in)
+  add('POST', '/v1/auth/challenge', ({ body }) => m.challenge(body?.wallet, body?.role === 'provider' ? 'provider' : 'buyer', body?.purpose === 'loosen_policy' ? { changes: body?.changes } : undefined), { limited: true });
   add('POST', '/v1/auth/login', ({ body }) => m.login(body?.nonce, body?.signature, body?.label), { status: 201, limited: true });
 
   // ---------------------------------------------------------------- buyer spend path (preview mandatory)
@@ -136,6 +137,13 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
   add('POST', '/v1/jobs/:id/funded', ({ params, body, caller }) => m.confirmFunded(caller(), params.id!, body ?? {}), { status: 202, idem: true });
   add('POST', '/v1/jobs/:id/close', ({ params, body, caller }) => m.close(caller(), params.id!, body?.preview_id, body?.reason), { status: 202, idem: true });
   add('POST', '/v1/jobs/:id/extend', ({ params, body, caller }) => m.extend(caller(), params.id!, body?.preview_id, Number(body?.extra_hours)), { idem: true });
+  // credits list job ids and refunds: only the signed-in wallet may read its own
+  add('GET', '/v1/credits', ({ caller }) => m.credits(caller().key.wallet));
+  add('GET', '/v1/credits/:wallet', ({ params, caller }) => {
+    const me = caller().key.wallet;
+    if (!sameAddr(params.wallet!, me)) throw forbidden('not_your_wallet', 'credits are visible only to the wallet they belong to');
+    return m.credits(me);
+  });
   add('GET', '/v1/policy', ({ caller }) => m.getPolicy(caller().key.wallet));
   add('PUT', '/v1/policy', ({ body, caller }) => m.setPolicy(caller(), body ?? {}));
 
@@ -201,13 +209,13 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
         res.setHeader('vary', 'Origin');
         res.setHeader('access-control-expose-headers', CORS_EXPOSE_HEADERS);
         if (req.method === 'OPTIONS') {
-          return void res.writeHead(204, { 'access-control-allow-methods': 'GET, POST, OPTIONS', 'access-control-allow-headers': CORS_ALLOW_HEADERS, 'access-control-max-age': '600' }).end();
+          return void res.writeHead(204, { 'access-control-allow-methods': 'GET, POST, PUT, OPTIONS', 'access-control-allow-headers': CORS_ALLOW_HEADERS, 'access-control-max-age': '600' }).end();
         }
       }
       // metrics for the operator: off unless METRICS_TOKEN is set, then bearer-protected
       if (req.method === 'GET' && url.pathname === '/metrics') {
         const want = m.d.cfg.metricsToken;
-        if (!want || bearer(req) !== want || !m.d.obs) return send(404, { error: { code: 'not_found', message: 'GET /metrics' } });
+        if (!want || !sameSecret(bearer(req), want) || !m.d.obs) return send(404, { error: { code: 'not_found', message: 'GET /metrics' } });
         res.writeHead(200, { 'content-type': 'text/plain; version=0.0.4', 'cache-control': 'no-store' });
         return void res.end(m.d.obs.metricsText());
       }
@@ -222,7 +230,7 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
         if (!limiter.allow(clientIp(req, m.d.cfg.trustedEdge, m.d.cfg.edgeClientIpHeader, m.d.cfg))) throw new AppError(429, 'rate_limited', `free requests are limited to ${m.d.cfg.freeRequestsPerMinute}/minute${x402 ? '; POST /x402/v1/quotes is pay-per-call and unlimited' : ''}`);
       };
       if (url.pathname === '/mcp') return await handleMcp(m, req, res, body, freeTier);
-      if (x402 && url.pathname.startsWith('/x402/') && (await x402.handle(req, res, url, body))) return;
+      if (x402 && url.pathname.startsWith('/x402/') && (await x402.handle(req, res, url, body, freeTier))) return;
       const route = routes.find((r) => r.method === req.method && r.re.test(url.pathname));
       if (!route) {
         const other = routes.some((r) => r.re.test(url.pathname));
@@ -264,7 +272,7 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
         if (idemKey) m.d.store.delete('idempotency', idemKey); // failed: the same key may be retried
         throw e;
       }
-      if (idemKey) m.d.store.put('idempotency', { id: idemKey, status: route.status, payload: JSON.parse(JSON.stringify(out, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))) });
+      if (idemKey) m.d.store.put('idempotency', { id: idemKey, at: m.now, status: route.status, payload: JSON.parse(JSON.stringify(out, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))) });
       return send(route.status, out);
     } catch (e) {
       if (e instanceof AppError) return send(e.status, { error: { code: e.code, message: e.message, ...(e.details ? { details: e.details } : {}) } });
@@ -274,6 +282,12 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
     }
   }
   return { handle, server: () => createServer((req, res) => void handle(req, res)) };
+}
+
+/** Constant-time comparison of a presented secret with the expected one (compares SHA-256 digests). */
+export function sameSecret(got: string | undefined, want: string): boolean {
+  const d = (s: string) => createHash('sha256').update(s).digest();
+  return typeof got === 'string' && timingSafeEqual(d(got), d(want));
 }
 
 export function bearer(req: IncomingMessage): string | undefined {
