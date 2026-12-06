@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { createApp } from './app.ts';
 import { loadConfig } from './config.ts';
 import { Observability } from './lib/observability.ts';
+import { webhookAlerter } from './lib/alertWebhook.ts';
 import { startLeaderWorker } from './worker.ts';
 
 const SHUTDOWN_CAP_MS = 10_000;
@@ -22,7 +23,9 @@ export async function workerMain() {
   if (cfg0.bullMode !== 'http') throw new Error('the separate worker runs with BULL_MODE=http only; with BULL_MODE=fake the API process (npm start) runs its own worker');
   const obs = new Observability({ service: 'attesta-worker', ...(cfg0.sentryDsn ? { sentryDsn: cfg0.sentryDsn } : {}) });
   const log = (m: string) => obs.log('info', m);
-  const app = createApp({ log: (m, x) => obs.log('info', m, x === undefined ? {} : { detail: x }), obs });
+  // ALERT_WEBHOOK_URL: every Sev-0 is also posted to a chat webhook (the URL is never logged)
+  const onAlert = cfg0.alertWebhookUrl ? webhookAlerter(cfg0.alertWebhookUrl, { source: 'attesta-worker', log: (m) => obs.log('warn', m) }) : undefined;
+  const app = createApp({ log: (m, x) => obs.log('info', m, x === undefined ? {} : { detail: x }), obs, ...(onAlert ? { onAlert } : {}) });
   // all three verifier seats healthy, chain clock in sync, treasury screened: same gates as the API
   await app.init();
   const holder = `${hostname()}:${process.pid}:${randomBytes(4).toString('hex')}`;

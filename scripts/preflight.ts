@@ -219,6 +219,9 @@ if (live.akash) {
   add(ok ? 'PASS' : 'FAIL', 'Akash settlement wallet', ok ? cfg.akash.payoutAddress : 'AKASH_PAYOUT_ADDRESS missing');
   if (ok) roles.akashPayout = cfg.akash.payoutAddress;
 }
+// Sev-0 to chat: names the webhook host only (the URL carries a secret token); nothing is sent
+if (cfg.alertWebhookUrl) add('PASS', 'Sev-0 webhook (ALERT_WEBHOOK_URL)', `every Sev-0 is also posted to ${new URL(cfg.alertWebhookUrl).hostname}`);
+else add(live.bull ? 'WARN' : 'SKIP', 'Sev-0 webhook (ALERT_WEBHOOK_URL)', 'not set: Sev-0 alerts reach only the logs, metrics and Sentry');
 // verifier panel: three separate services in live mode, checked exactly as the API checks them at boot
 if (cfg.verifierUrls.length) {
   try {

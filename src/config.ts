@@ -153,6 +153,8 @@ export interface Config {
   verifierToken: string;
   /** Optional Sentry DSN for Sev-0 and errors (no-op when empty). */
   sentryDsn: string;
+  /** Optional https webhook (Discord, Slack or any JSON endpoint) that every Sev-0 alert is also posted to. */
+  alertWebhookUrl: string;
   /** Browser origins allowed to call the API (exact scheme://host[:port]); `*` only outside http modes. */
   corsOrigins: string[];
   /** Bearer token for GET /metrics; the endpoint is off when empty. */
@@ -273,6 +275,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     attestaSeatAddress: str(env.ATTESTA_SEAT_ADDRESS, ''),
     verifierToken: str(env.VERIFIER_TOKEN, ''),
     sentryDsn: str(env.SENTRY_DSN, ''),
+    alertWebhookUrl: str(env.ALERT_WEBHOOK_URL, ''),
     corsOrigins: list(env.CORS_ORIGINS).map((o) => o.replace(/\/$/, '')),
     metricsToken: str(env.METRICS_TOKEN, ''),
     executorAddress: str(env.EXECUTOR_ADDRESS, '0x000000000000000000000000000000000000E1EC'),
@@ -355,6 +358,7 @@ function validate(cfg: Config): Config {
   const corsPattern = (o: string) => /^https:\/\/[A-Za-z0-9.-]{3,}\*[A-Za-z0-9-]*\.[A-Za-z0-9.-]+(:\d{1,5})?$/.test(o) && o.split('*').length === 2;
   if (cfg.corsOrigins.some((o) => o !== '*' && !corsPattern(o) && !/^https?:\/\/[A-Za-z0-9.-]+(:\d{1,5})?$/.test(o))) fail('CORS_ORIGINS must be exact origins like https://app.example.com (no paths), comma-separated');
   if (cfg.sentryDsn && !/^https:\/\/[^@\s]+@[^/\s]+\/\d+$/.test(cfg.sentryDsn)) fail('SENTRY_DSN must look like https://<key>@<host>/<projectId>');
+  if (cfg.alertWebhookUrl && !/^https:\/\/[A-Za-z0-9.-]+(:\d{1,5})?\/\S*$/.test(cfg.alertWebhookUrl)) fail('ALERT_WEBHOOK_URL must be an https URL (a Discord or Slack webhook, or any endpoint that takes JSON)');
   if (cfg.metricsToken && cfg.metricsToken.length < 16) fail('METRICS_TOKEN must be at least 16 characters');
   if (cfg.verifierToken && cfg.verifierToken.length < 24) fail('VERIFIER_TOKEN must be at least 24 characters');
   if (cfg.verifierUrls.some((u) => !/^https?:\/\/\S+$/.test(u))) fail('VERIFIER_URLS must be comma-separated http(s) URLs');

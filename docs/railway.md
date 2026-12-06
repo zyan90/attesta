@@ -151,6 +151,10 @@ API's records (a seat cannot observe heartbeats itself).
   database passwords. A Railway log alert on `"sev0":true` pages on every Sev-0.
 - **Sev-0** (a pause not mined within 15 s, or not broadcast at all): error log line, the
   `attesta_sev0_total{kind}` counter, the `onAlert` hook, and Sentry when `SENTRY_DSN` is set.
+- **Sev-0 to chat**: set `ALERT_WEBHOOK_URL` on `attesta` and `attesta-worker` to a Discord or Slack
+  webhook (or any https endpoint that takes JSON `{ text, alert }`) and every Sev-0 is posted there too,
+  naming the kind, job, stream, time and error. The same alert is posted at most once a minute; a webhook
+  that is slow or down never delays a pause. The URL contains a secret token: keep it in Railway variables only.
 - **Metrics**: set `METRICS_TOKEN` and scrape `GET /metrics` with `Authorization: Bearer <token>`:
   `attesta_pause_lag_seconds` (broadcast to mined), `attesta_indexer_lag_seconds` (sampled every 30 s and on
   every funding check), `attesta_screener_latency_ms` and `attesta_screener_errors_total` (yente, when configured), `attesta_sanctions_list_age_hours` (OFAC list, -1 = missing),

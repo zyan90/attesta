@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { createApp, type App } from './app.ts';
 import { buildApi } from './api/server.ts';
 import { Observability } from './lib/observability.ts';
+import { webhookAlerter } from './lib/alertWebhook.ts';
 import { startWorker } from './worker.ts';
 import { LOCKED, loadConfig } from './config.ts';
 
@@ -100,7 +101,9 @@ export async function main(log: Log = defaultLog) {
   if (!boot.databaseUrl) ensureDbDir(boot.dbPath);
   // Sev-0 alerts go to the log with a fixed prefix so a Railway log alert can match on it
   // Sev-0 is logged as {level:error, sev0:true}, counted (attesta_sev0_total) and sent to Sentry by obs
-  const app = createApp({ log: (m, x) => obs.log('info', m, x === undefined ? {} : { detail: x }), obs });
+  // ALERT_WEBHOOK_URL: every Sev-0 is also posted to a chat webhook (the URL is never logged)
+  const onAlert = cfg0.alertWebhookUrl ? webhookAlerter(cfg0.alertWebhookUrl, { source: 'attesta-api', log: (m) => obs.log('warn', m) }) : undefined;
+  const app = createApp({ log: (m, x) => obs.log('info', m, x === undefined ? {} : { detail: x }), obs, ...(onAlert ? { onAlert } : {}) });
   await app.init();
   const withWorker = apiRunsWorker(app.cfg);
   const rt = await startRuntime(app, { port: app.cfg.port, log, worker: withWorker });
