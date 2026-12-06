@@ -264,7 +264,7 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
         if (idemKey) m.d.store.delete('idempotency', idemKey); // failed: the same key may be retried
         throw e;
       }
-      if (idemKey) m.d.store.put('idempotency', { id: idemKey, status: route.status, payload: JSON.parse(JSON.stringify(out, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))) });
+      if (idemKey) m.d.store.put('idempotency', { id: idemKey, at: m.now, status: route.status, payload: JSON.parse(JSON.stringify(out, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))) });
       return send(route.status, out);
     } catch (e) {
       if (e instanceof AppError) return send(e.status, { error: { code: e.code, message: e.message, ...(e.details ? { details: e.details } : {}) } });

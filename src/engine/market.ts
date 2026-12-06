@@ -34,6 +34,8 @@ const C = { jobs: 'jobs', quotes: 'quotes', previews: 'previews', providers: 'pr
 const METER_GRACE_S = 90;
 /** How long a request waits for another instance to release a job/node lock before answering 409. */
 const LOCK_WAIT_MS = 10_000;
+/** Spend previews one wallet may create per hour (close previews are never limited: closing only stops spending). */
+export const PREVIEWS_PER_HOUR = 120;
 /** A failover candidate was taken by someone else between listing and taking it: try the next one. */
 class NodeTaken extends Error {}
 
@@ -633,6 +635,10 @@ export class Market {
 
   async preview(caller: Caller, req: { action: PreviewAction; quote_id?: string; job_id?: string; extra_hours?: number }): Promise<Preview> {
     if (!['reserve', 'launch', 'extend', 'close'].includes(req.action)) throw bad('bad_action', 'action must be reserve, launch, extend or close');
+    if (req.action !== 'close') {
+      const recent = this.d.store.list<Preview>(C.previews, (p) => sameAddr(p.wallet, caller.key.wallet) && p.action !== 'close' && this.now - p.createdAt < 3_600_000).length;
+      if (recent >= PREVIEWS_PER_HOUR) throw new AppError(429, 'rate_limited', `at most ${PREVIEWS_PER_HOUR} spend previews per hour per wallet (closing a job is never limited)`);
+    }
     const policy = this.getPolicy(caller.key.wallet);
     const spent = this.spendSoFar(caller);
     const { sanctioned, geoBlocked } = await this.screenBuyer(caller.key.wallet, caller.country);
@@ -1141,12 +1147,30 @@ export class Market {
         this.log(`listing refresh ${p.id} failed: ${(e as Error).message}`);
       }
     }
+    // housekeeping, at most every 10 minutes (each pass reads whole collections)
+    if (this.now - this.lastHousekeeping >= 600_000) {
+      this.lastHousekeeping = this.now;
+      this.housekeeping();
+    }
+    this.d.store.pruneHits(Math.floor(this.now / 60_000) - 2); // free-tier rate-limit windows
+  }
+
+  private lastHousekeeping = Number.NEGATIVE_INFINITY;
+  /**
+   * Deletes records nothing needs any more: expired challenges; quotes, spend-action counts, unused
+   * previews, idempotency replies and x402 nonce claims older than a day. Used previews are kept
+   * (jobs and receipts cite them); x402 refund records are never deleted. An x402 nonce can be dropped
+   * after a day: its signed deadline has long passed, and Permit2 itself refuses a used nonce.
+   */
+  housekeeping() {
     for (const c of this.d.store.list<{ id: string; expiresAt: number }>(C.challenges, (x) => x.expiresAt < this.now)) this.d.store.delete(C.challenges, c.id);
-    // housekeeping: expired quotes and rate-limit records older than a day (previews are kept: receipts cite them)
     const day = 86_400_000;
     for (const q of this.d.store.list<Quote>(C.quotes, (x) => x.expiresAt < this.now - day)) this.d.store.delete(C.quotes, q.id);
     for (const m of this.d.store.list<{ id: string; at: number }>(C.mutations, (x) => x.at < this.now - day)) this.d.store.delete(C.mutations, m.id);
-    this.d.store.pruneHits(Math.floor(this.now / 60_000) - 2); // free-tier rate-limit windows
+    for (const p of this.d.store.list<Preview>(C.previews, (x) => !x.usedAt && x.expiresAt < this.now - day)) this.d.store.delete(C.previews, p.id);
+    // an idempotency reply without a time predates this cleanup: old enough to go
+    for (const r of this.d.store.list<{ id: string; at?: number }>('idempotency', (x) => (x.at ?? 0) < this.now - day)) this.d.store.delete('idempotency', r.id);
+    for (const n of this.d.store.list<{ id: string; at: number }>('x402_nonces', (x) => x.at < this.now - day)) this.d.store.delete('x402_nonces', n.id);
   }
 
   tickJob(id: string) {
