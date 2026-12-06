@@ -1640,6 +1640,12 @@ export class Market {
       }
     }
     const cur = job.intervals.at(-1);
+    // While the job is billing (streaming): funded_until = when the interval already paid into Bull ends;
+    // planned_until = when the planned duration ends if it keeps running (each later interval is funded in
+    // turn). Both null otherwise: nothing vests while paused, provisioning or between intervals.
+    const billing = job.state === 'streaming' && cur?.state === 'streaming' && cur.end !== undefined;
+    const verified = job.intervals.filter((i) => i.state === 'verified').length;
+    const plannedLeft = Math.max(0, job.plannedIntervals - verified - 1); // after the current interval
     return {
       id: job.id,
       state: job.state,
@@ -1655,6 +1661,10 @@ export class Market {
       current_interval: cur ? { index: cur.index, state: cur.state, start: utcS(cur.start), end: utcS(cur.end), net_usdg: cur.netUsdg, metered: !!cur.meter } : null,
       authorized_usdg: job.authorizedUsdg,
       credits_usdg: job.creditsUsdg,
+      /** What the job costs per hour while it runs, provider net plus Attesta fee, all GPUs (nothing vests while paused). */
+      spend_per_hour_usdg: fromRaw(toRaw(job.netPerHourUsdg) + toRaw(job.feePerHourUsdg)),
+      funded_until: billing ? utcS(cur.end) : null,
+      planned_until: billing ? utcS(cur.end! + plannedLeft * job.intervalSeconds) : null,
       policy_hash: job.policyHash,
       streams: job.streams.map((s) => {
         const st = s.streamId ? live.get(s.streamId) : undefined;

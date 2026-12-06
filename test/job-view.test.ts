@@ -89,3 +89,41 @@ test('after the buyer cancels, each stream shows its final vested amount and not
     await w.close();
   }
 });
+
+test('funded_until, planned_until and spend_per_hour_usdg tell an agent when to fund or extend', async () => {
+  const w = await world();
+  try {
+    const prov = await w.addProvider();
+    const { job } = await launch(w, { hours: 6 }); // 24 intervals of 15 min
+    let v: any = await w.buyer.client.jobs.get(job.id);
+    const doc = w.app.market.getJobDoc(job.id);
+    assert.equal(toRaw(v.spend_per_hour_usdg), toRaw(doc.netPerHourUsdg) + toRaw(doc.feePerHourUsdg), 'provider net + Attesta fee, all GPUs');
+    assert.ok(toRaw(v.spend_per_hour_usdg) > 0n);
+    assert.equal(v.funded_until, null, 'not billing before it is funded');
+    assert.equal(v.planned_until, null);
+    await w.fund(job.id, job);
+    await prov.attestJob(job.id);
+    v = await w.buyer.client.jobs.get(job.id);
+    assert.equal(v.state, 'streaming');
+    assert.equal(v.planned_intervals, 24);
+    assert.equal(v.funded_until, v.current_interval.end, 'the interval already paid into Bull');
+    const ms = (iso: string) => Date.parse(iso);
+    assert.equal(ms(v.planned_until) - ms(v.funded_until), 23 * 900 * 1000, 'then 23 more planned intervals');
+    assert.match(v.funded_until, /Z$/);
+    // extending by an hour moves planned_until by four intervals; what is funded now does not change
+    const pv: any = await w.buyer.client.spend.preview({ action: 'extend', job_id: job.id, extra_hours: 1 });
+    await w.buyer.client.jobs.extend(job.id, pv.preview_id, 1);
+    const after: any = await w.buyer.client.jobs.get(job.id);
+    assert.equal(after.funded_until, v.funded_until);
+    assert.equal(ms(after.planned_until) - ms(v.planned_until), 4 * 900 * 1000);
+    assert.equal(after.spend_per_hour_usdg, v.spend_per_hour_usdg, 'the rate does not change');
+    // closing stops billing: no funded_until any more
+    const cpv: any = await w.buyer.client.spend.preview({ action: 'close', job_id: job.id });
+    const closed: any = await w.buyer.client.jobs.close(job.id, cpv.preview_id);
+    assert.notEqual(closed.state, 'streaming');
+    assert.equal(closed.funded_until, null);
+    assert.equal(closed.planned_until, null);
+  } finally {
+    await w.close();
+  }
+});
