@@ -22,6 +22,7 @@ import { X402 } from '../src/x402/protocol.ts';
 import { RemotePanel } from '../src/trust/panel.ts';
 import { isVaultSpec, parseSignerSpec, signerCanSign, signerFromSpec } from '../src/settlement/signerPort.ts';
 import { viemRpc } from '../src/settlement/executor.ts';
+import { MIN_GAS_ETH } from '../src/settlement/gasMonitor.ts';
 import { checkAwsCredentials, checkTurnkeyCredentials } from '../src/settlement/vault.ts';
 import { YenteSource } from '../src/trust/yente.ts';
 import { RAILWAY_SERVICES, missingVars, serviceFromName, type RailwayService } from './railway-services.ts';
@@ -31,7 +32,6 @@ type Level = 'PASS' | 'WARN' | 'FAIL' | 'SKIP';
 const rows: [Level, string, string][] = [];
 const add = (l: Level, what: string, detail = '') => rows.push([l, what, detail]);
 const placeholder = (a: string) => /^0x0{30,}/i.test(a);
-const MIN_GAS_ETH = 0.002;
 
 let cfg: ReturnType<typeof loadConfig>;
 try {

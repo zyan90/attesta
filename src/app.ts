@@ -9,6 +9,7 @@ import type { Confirmer } from './settlement/confirmer.ts';
 import { HttpBull, type BullClient } from './settlement/bull.ts';
 import { FakeBull } from './settlement/fakeBull.ts';
 import { ChainExecutor, FakeExecutor, type Executor } from './settlement/executor.ts';
+import { GasMonitor } from './settlement/gasMonitor.ts';
 import { Panel, RemotePanel, type VerifierPanel } from './trust/panel.ts';
 import { isPrivateKey } from './trust/signing.ts';
 import { parseSignerSpec, signerFromSpec, type RemoteSigner } from './settlement/signerPort.ts';
@@ -168,6 +169,9 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
     executor = new FakeExecutor(fakeBull, cfg.executorAddress);
   }
   let lastLagSample = 0;
+  // the executor pays gas for every pause: its balance is read every 5 min while the worker runs
+  const rpc = executor instanceof ChainExecutor ? executor.rpc : undefined;
+  const gas = executor instanceof ChainExecutor && rpc?.balanceWei ? new GasMonitor({ wallets: executor.gasWallets(), balanceWei: (a) => rpc.balanceWei!(a), obs, now: () => Date.now() }) : undefined;
   const index: StreamIndex = httpBull ? new HttpIndexer(cfg.indexerUrl, cfg.rpcUrl) : new FakeIndexer(fakeBull ?? null);
   sanctions.onRemoteCall = (ms, ok) => {
     obs.observe('attesta_screener_latency_ms', ms);
@@ -264,6 +268,7 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
         const lag = await index.lagSeconds().catch(() => Number.POSITIVE_INFINITY);
         obs.gauge('attesta_indexer_lag_seconds', Number.isFinite(lag) ? lag : -1);
       }
+      if (gas) await gas.maybeCheck();
     },
   };
 }

@@ -55,6 +55,8 @@ export interface ExecRpc {
   /** Resolves with the hash once the node has accepted the raw transaction. */
   sendRaw(raw: string): Promise<string>;
   receipt(hash: string): Promise<Receipt | null>;
+  /** Native (ETH) balance in wei: read by the gas monitor. */
+  balanceWei?(address: string): Promise<bigint>;
 }
 
 export function viemRpc(rpcUrl: string): ExecRpc {
@@ -68,6 +70,7 @@ export function viemRpc(rpcUrl: string): ExecRpc {
       const f = await c.estimateFeesPerGas();
       return { maxFeePerGas: f.maxFeePerGas!, maxPriorityFeePerGas: f.maxPriorityFeePerGas! };
     },
+    balanceWei: (a) => c.getBalance({ address: a as Hex }),
     estimateGas: (t) => c.estimateGas({ account: t.from as Hex, to: t.to as Hex, data: t.data as Hex, value: 0n }),
     sendRaw: (raw) => c.sendRawTransaction({ serializedTransaction: raw as Hex }),
     receipt: async (hash) => {
@@ -125,6 +128,11 @@ export class ChainExecutor implements Executor {
       ...(opts.bumpAfterMs !== undefined ? { bumpAfterMs: opts.bumpAfterMs } : {}),
       ...(opts.deadlineMs !== undefined ? { deadlineMs: opts.deadlineMs } : {}),
     });
+  }
+
+  /** The executor wallets that pay gas: the current one, then the rotated-out one if still signing. */
+  gasWallets(): { role: 'current' | 'previous'; address: string }[] {
+    return this.signers.map((s, i) => ({ role: i === 0 ? ('current' as const) : ('previous' as const), address: s.address }));
   }
 
   /** The nonce ledger of the current executor (or of `from`). */

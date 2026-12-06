@@ -154,7 +154,11 @@ API's records (a seat cannot observe heartbeats itself).
 - **Metrics**: set `METRICS_TOKEN` and scrape `GET /metrics` with `Authorization: Bearer <token>`:
   `attesta_pause_lag_seconds` (broadcast to mined), `attesta_indexer_lag_seconds` (sampled every 30 s and on
   every funding check), `attesta_screener_latency_ms` and `attesta_screener_errors_total` (yente, when configured), `attesta_sanctions_list_age_hours` (OFAC list, -1 = missing),
-  `attesta_tick_duration_ms`, `attesta_rate_limited_total`. `/metrics` is off without the token.
+  `attesta_tick_duration_ms`, `attesta_rate_limited_total`, `attesta_executor_gas_eth{role}` (ETH held by the
+  executor wallet, and the previous one while it still signs; read every 5 min, -1 = unreadable). `/metrics` is off without the token.
+- **Executor gas**: every pause costs gas. While the worker runs it reads the executor balance every 5 min and
+  logs a `warn` line `executor gas low` below 0.002 ETH (the preflight threshold). Add a Railway log alert on
+  `executor gas low` and top the wallet up before it runs dry.
 - **Rate limits** for the free endpoints (offers, quotes, MCP catalogue) are counted per client in
   Postgres, so all API instances share one budget per client.
 - **CORS**: `CORS_ORIGINS` lists the exact browser origins (e.g. `https://app.attesta.example`). A wildcard
