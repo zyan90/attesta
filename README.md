@@ -65,7 +65,7 @@ Buyers approve Permit2 for USDG once (a `412 PERMIT2_ALLOWANCE_REQUIRED` says so
 
 ## Onchain verifier
 
-Attesta is the first marketplace on the onchain Attesta verifier ([zyan90/attesta-verifier](https://github.com/zyan90/attesta-verifier), MIT, Robinhood Chain 4663). The link is log-only and off by default: see [docs/verifier-link.md](docs/verifier-link.md). The frontend is [zyan90/attesta8](https://github.com/zyan90/attesta8).
+Attesta is the first marketplace on the onchain Attesta verifier ([zyan90/attesta-verifier](https://github.com/zyan90/attesta-verifier), MIT, Robinhood Chain 4663). The link is log-only and off by default: see [docs/verifier-link.md](docs/verifier-link.md). With it on, providers (`VERIFIER_REPORTS=1` on the agent, `daemons/verifier-node.ts` once per node) and buyers (`daemons/buyer-observer.ts` in the rental, then a signature on the job page or `daemons/buyer-sign.ts`) send usage reports without gas, and the verifier compares them. The frontend is [zyan90/attesta8](https://github.com/zyan90/attesta8).
 
 ## Provider agent
 

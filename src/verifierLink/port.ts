@@ -1,10 +1,11 @@
 // The real VerifierPort: @attesta/market (vendored from zyan90/attesta-verifier) signing through the same
 // signer port as the executor (Turnkey, AWS KMS, or env on testnet). The signer is restricted to the
-// verifier registry and never carries ETH, so this key can do nothing but register and close jobs.
+// verifier registry, so this key can only call the registry: register and close jobs, relay the parties'
+// signed commits and node records, and reveal reports. It holds only gas money.
 import { createPublicClient, createWalletClient, defineChain, http, type Hex, type TransactionSerializable } from 'viem';
 import { toAccount } from 'viem/accounts';
 import { createMarket } from '@attesta/market';
-import { addressesFor, type Addresses } from '@attesta/contracts';
+import { addressesFor, attestaRegistryAbi, commitBySig, revealReport, sendTx, type Addresses } from '@attesta/contracts';
 import { restrictSigner, type RemoteSigner } from '../settlement/signerPort.ts';
 import type { VerifierPort } from './link.ts';
 
@@ -37,9 +38,22 @@ export function verifierPort(o: { signer: RemoteSigner; marketId: number; chainI
   });
   const transport = http(o.rpcUrl);
   const wallet = createWalletClient({ account, chain, transport });
-  const publicClient = createPublicClient({ chain, transport });
+  // no block-number cache: a log read right after a transaction must see that transaction's block
+  const publicClient = createPublicClient({ chain, transport, cacheTime: 0 });
   const market = createMarket({ marketId: o.marketId, signer: { wallet, publicClient } as never, addresses, ...(o.fromBlock !== undefined ? { fromBlock: o.fromBlock } : {}) });
+  const s = { wallet, publicClient } as never;
+  const from = o.fromBlock ?? 0n;
   return {
+    info: async () => ({ chainId: o.chainId, registry: addresses.registry, marketId: o.marketId }),
+    commitBySig: async (k, party, digest, sig) => {
+      await commitBySig(s, addresses.registry, k, party, digest, sig);
+    },
+    reveal: async (k, party, report, other) => {
+      if (other) await sendTx(s, { address: addresses.registry, abi: attestaRegistryAbi, functionName: 'reveal', args: [k, party, report, other, true] });
+      else await revealReport(s, addresses.registry, k, party, report, from); // reads the other side's reveal from the logs, if any
+    },
+    nodeNonce: async (agent) => Number(await publicClient.readContract({ address: addresses.registry, abi: attestaRegistryAbi, functionName: 'nodeNonce', args: [agent] })),
+    registerNodeBySig: async (record, sig) => Number((await sendTx<number>(s, { address: addresses.registry, abi: attestaRegistryAbi, functionName: 'registerNodeBySig', args: [record, sig] })).result),
     registerJob: (j) => market.registerJob(j, { requireSubsidy: true }),
     closeJob: (k) => market.closeJob(k),
     async verdictOf(k) {

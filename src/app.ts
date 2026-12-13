@@ -224,11 +224,8 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
     const portP: Promise<VerifierPort> = opts.verifierPort
       ? Promise.resolve(opts.verifierPort)
       : import('./verifierLink/port.ts').then((m) => m.verifierPort({ signer: linkSigner!, marketId: cfg.verifierLink.marketId, chainId: NETWORK.chainId, rpcUrl: cfg.verifierLink.rpcUrl }));
-    const port: VerifierPort = {
-      registerJob: async (j) => (await portP).registerJob(j),
-      closeJob: async (k) => (await portP).closeJob(k),
-      verdictOf: async (k) => (await portP).verdictOf(k),
-    };
+    // every call waits for the port to load
+    const port = new Proxy({} as VerifierPort, { get: (_t, k) => async (...a: unknown[]) => ((await portP) as any)[k](...a) });
     verifierLink = new VerifierLink({ store, port, nodes: cfg.verifierLink.nodes, since: cfg.verifierLink.since, now: () => clock.now(), log: (m) => market.log(m) });
   }
 
