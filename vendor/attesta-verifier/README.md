@@ -1,6 +1,6 @@
 # Vendored: the Attesta verifier SDK
 
-These tarballs are the MIT-licensed packages of [zyan90/attesta-verifier](https://github.com/zyan90/attesta-verifier), built and packed with `npm pack` at verifier commit `3a3ff0a` (the commit that ships the Robinhood Chain mainnet deployment record). `package.json` installs them as `file:` dependencies, so Railway builds need no GitHub or npm token while the verifier repository is private and the packages are not on npm yet.
+These tarballs are the MIT-licensed packages of [zyan90/attesta-verifier](https://github.com/zyan90/attesta-verifier), built and packed with `npm pack` at verifier commit `7e3ebb0` (the mainnet deployment record, plus the throughput benchmark parser in `@attesta/core/collectors`). `package.json` installs them as `file:` dependencies, so Railway builds need no GitHub or npm token while the verifier repository is private and the packages are not on npm yet.
 
 | Package | Used for |
 |---|---|

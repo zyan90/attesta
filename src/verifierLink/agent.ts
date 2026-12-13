@@ -15,7 +15,7 @@ export interface ReporterOptions {
   /** the nvidia-smi name of the node's GPUs, e.g. "NVIDIA H100 80GB HBM3" */
   gpuName: string;
   vramMib: number;
-  /** measured dense FP16 throughput of the node, milli-TFLOPS; below the SKU floor (H100/H200: 501,300) the throughput field fails */
+  /** fallback throughput (milli-TFLOPS) for a job with no benchmark of its own; below the SKU floor (H100/H200: 501,300) the field fails */
   tflopsMilli: number;
   signTypedData: (td: any) => Promise<string>;
   nowS: () => number;
@@ -27,7 +27,7 @@ const GIVE_UP_S = 3600;
 const CHECK_EVERY_S = 20;
 
 export class ProviderReporter {
-  private readonly jobs = new Map<string, { intervals: { start: number; end: number; healthy: boolean }[]; stoppedAt?: number; checkedAt?: number }>();
+  private readonly jobs = new Map<string, { intervals: { start: number; end: number; healthy: boolean }[]; stoppedAt?: number; checkedAt?: number; tflopsMilli?: number }>();
   private readonly o: ReporterOptions;
   constructor(o: ReporterOptions) {
     this.o = o;
@@ -36,6 +36,13 @@ export class ProviderReporter {
   meter(jobId: string, start: number, end: number, healthy: boolean) {
     const j = this.jobs.get(jobId) ?? { intervals: [] };
     j.intervals.push({ start, end, healthy });
+    this.jobs.set(jobId, j);
+  }
+
+  /** The benchmark run before this job's handoff (bench/ in the verifier repository). */
+  measured(jobId: string, tflopsMilli: number) {
+    const j = this.jobs.get(jobId) ?? { intervals: [] };
+    j.tflopsMilli = tflopsMilli;
     this.jobs.set(jobId, j);
   }
 
@@ -69,7 +76,7 @@ export class ProviderReporter {
         }
         if (v.status !== 'closed' || v.started_at === undefined) continue; // not closed on the verifier yet
         const window = { startedAt: v.started_at, endedAt: v.ended_at, priceMicroPerHour: BigInt(v.price_micro_per_hour) };
-        const report = providerReport({ window, intervals: j.intervals, uuids: this.o.uuids, gpuName: this.o.gpuName, vramMib: this.o.vramMib, tflopsMilli: this.o.tflopsMilli });
+        const report = providerReport({ window, intervals: j.intervals, uuids: this.o.uuids, gpuName: this.o.gpuName, vramMib: this.o.vramMib, tflopsMilli: j.tflopsMilli ?? this.o.tflopsMilli });
         const td = commitTypedDataFor(v.chain_id, v.registry as Hex, v.job_key as Hex, PARTY.provider, digestOf(report));
         const signature = await this.o.signTypedData(td);
         await client.verifierCommit(id, reportToJson(report), signature);

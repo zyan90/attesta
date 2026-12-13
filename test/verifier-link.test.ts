@@ -241,6 +241,7 @@ test('provider and buyer reports are relayed without gas, revealed after the com
     assert.equal(pv.status, 'closed');
     assert.equal(pv.commit_open, true);
     reporter.meter(job.id, pv.started_at, pv.ended_at, true);
+    reporter.measured(job.id, 612_000); // the benchmark run before this job's handoff
     reporter.stopped(job.id);
     await reporter.tick(prov.client.providers);
     assert.equal(v.commits.length, 0, 'the API only queues; the worker relays');
@@ -270,6 +271,8 @@ test('provider and buyer reports are relayed without gas, revealed after the com
     await w.tick();
     assert.deepEqual(v.reveals.map((x) => x.party).sort(), [0, 1]);
     assert.equal(digestOf(v.reveals.find((x) => x.party === 1)!.report), v.commits[1]!.digest, 'the revealed report is the one the buyer signed');
+    assert.equal(v.reveals.find((x) => x.party === 0)!.report.tflopsMilli, 612_000, "the job's own benchmark, not the fallback");
+    assert.equal(v.reveals.find((x) => x.party === 1)!.report.tflopsMilli, 501_300);
     assert.equal(v.reveals[0]!.other, undefined);
     assert.equal(digestOf(v.reveals[1]!.other!), digestOf(v.reveals[0]!.report), 'the second reveal carries the first report');
     bv = (await w.buyer.client.jobs.verifier(job.id)).verifier;

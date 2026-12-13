@@ -1,9 +1,11 @@
 // The buyer's own GPU readings for the onchain verifier. Run it INSIDE the rental (it needs nvidia-smi there):
 //
-//   ATTESTA_URL=https://...  BUYER_API_KEY=atk_...  JOB_ID=job_...  [BUYER_TFLOPS_MILLI=...]  node daemons/buyer-observer.ts
+//   ATTESTA_URL=https://...  BUYER_API_KEY=atk_...  JOB_ID=job_...  BUYER_BENCH=/usr/local/bin/bench  node daemons/buyer-observer.ts
 //
-// BUYER_TFLOPS_MILLI is the dense FP16 throughput you measured yourself in the rental (milli-TFLOPS). Without it
-// your report states 0 and the verifier's throughput field fails, so the verdict cannot be a match.
+// Start it before your own workload: with BUYER_BENCH (the throughput benchmark from zyan90/attesta-verifier bench/,
+// as a binary or a docker command) it first measures the GPUs for 20 s. Or set BUYER_TFLOPS_MILLI to a figure you
+// measured yourself. Without either your report states 0 and the verifier's throughput field fails, so the verdict
+// cannot be a match.
 //
 // Every minute it reads the GPUs it can see; when all of them answer, that minute counts as up. It sends the readings
 // to Attesta every 5 minutes. They become the buyer's usage report, which the buyer then signs after the rental
@@ -12,6 +14,7 @@ process.env.TZ = 'UTC';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createClient } from '../src/sdk/client.ts';
+import { runBench } from '@attesta/core/collectors';
 
 const env = process.env;
 const need = (k: string) => env[k] ?? (console.error(`missing ${k}`), process.exit(1));
@@ -39,6 +42,16 @@ if (!first?.length) {
   process.exit(1);
 }
 const expected = first.map((g) => g.uuid);
+let tflopsMilli = Number(env.BUYER_TFLOPS_MILLI ?? 0);
+if (env.BUYER_BENCH) {
+  try {
+    const b = await runBench(env.BUYER_BENCH.split(' ').filter(Boolean));
+    tflopsMilli = b.tflopsMilli;
+    console.log(`benchmark: ${b.tflopsMilli / 1000} TFLOPS (lowest of ${b.gpus.length} GPU(s))`);
+  } catch (e) {
+    console.error(`benchmark failed: ${(e as Error).message}${tflopsMilli ? '; using BUYER_TFLOPS_MILLI' : ''}`);
+  }
+}
 const up: [number, number][] = [];
 let last = nowS();
 let sentAt = 0;
@@ -54,7 +67,7 @@ async function step() {
   }
   last = now;
   if (now - sentAt >= SEND_EVERY_S) {
-    await client.jobs.verifierObservation(jobId, { uuids: expected, gpu_name: first![0]!.name, vram_mib: Math.min(...first!.map((g) => g.mem)), up, tflops_milli: Number(env.BUYER_TFLOPS_MILLI ?? 0) });
+    await client.jobs.verifierObservation(jobId, { uuids: expected, gpu_name: first![0]!.name, vram_mib: Math.min(...first!.map((g) => g.mem)), up, tflops_milli: tflopsMilli });
     sentAt = now;
     console.log(`readings sent (${up.length} up periods)`);
   }
