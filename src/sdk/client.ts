@@ -111,6 +111,12 @@ export function createClient(opts: ClientOptions) {
       launch: (req: { preview_id: string; quote_id?: string; reserve_id?: string; workload?: { image?: string; command?: string; ports?: number[] } }) => call('POST', '/v1/jobs', req, true),
       funded: (id: string, stream_key: string, stream_id: string, tx_hashes?: string[]) => call('POST', `/v1/jobs/${id}/funded`, { stream_key, stream_id, tx_hashes }, true),
       get: (id: string) => call('GET', `/v1/jobs/${id}`),
+      /** The onchain Attesta verifier's record of the job (log-only): job key and verdict. */
+      verifier: (id: string) => call('GET', `/v1/jobs/${id}/verifier`),
+      /** The buyer's GPU readings from inside the rental (daemons/buyer-observer.ts). */
+      verifierObservation: (id: string, obs: { uuids: string[]; gpu_name: string; vram_mib: number; up: [number, number][]; tflops_milli?: number }) => call('POST', `/v1/jobs/${id}/verifier/observation`, obs),
+      /** The buyer's signature over the report shown in verifier(id).buyer_report.typed_data. */
+      verifierCommit: (id: string, signature: string) => call('POST', `/v1/jobs/${id}/verifier/commit`, { signature }),
       list: () => call('GET', '/v1/jobs'),
       close: (id: string, preview_id: string, reason?: string) => call('POST', `/v1/jobs/${id}/close`, { preview_id, reason }, true),
       extend: (id: string, preview_id: string, extra_hours: number) => call('POST', `/v1/jobs/${id}/extend`, { preview_id, extra_hours }, true),
@@ -127,6 +133,11 @@ export function createClient(opts: ClientOptions) {
       attestJob: (jobId: string, report: unknown, signature: string) => call('POST', `/v1/jobs/${jobId}/attestation`, { report, signature }),
       pushMeter: (jobId: string, meter: unknown, signature: string) => call('POST', `/v1/jobs/${jobId}/meters`, { meter, signature }),
       get: (id: string) => call('GET', `/v1/providers/${id}`),
+      jobVerifier: (jobId: string) => call('GET', `/v1/providers/me/jobs/${jobId}/verifier`),
+      verifierCommit: (jobId: string, report: unknown, signature: string) => call('POST', `/v1/providers/me/jobs/${jobId}/verifier/commit`, { report, signature }),
+      verifierNodePrepare: (body: { node_id: string; agent: string; gpu_name: string; vram_mib: number }) => call('POST', '/v1/providers/me/verifier-node/prepare', body),
+      verifierNode: (node_id: string, record: unknown, signature: string) => call('POST', '/v1/providers/me/verifier-node', { node_id, record, signature }),
+      verifierNodeStatus: (node_id: string) => call('GET', `/v1/providers/me/verifier-node/${encodeURIComponent(node_id)}`),
     },
   };
 }

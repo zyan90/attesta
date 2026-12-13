@@ -7,11 +7,21 @@
 //
 // Workload execution (docker run of the job image) is the operator's runtime hook: set
 // RUN_HOOK to a script that receives JOB_ID / IMAGE / COMMAND in env.
+//
+// Onchain verifier usage reports (optional): VERIFIER_REPORTS=1 VERIFIER_GPU_NAME=<nvidia-smi name>
+// VERIFIER_VRAM_MIB=<memory.total> and either VERIFIER_BENCH or VERIFIER_TFLOPS_MILLI. VERIFIER_BENCH is the
+// throughput benchmark command (bench/ in zyan90/attesta-verifier), e.g. "docker run --rm --gpus all attesta/bench":
+// the agent runs it for 20 s before each job's RUN_HOOK, while the GPUs are still idle, and reports that job's
+// figure. VERIFIER_TFLOPS_MILLI is a fixed figure you measured yourself (used when the benchmark fails or is unset).
+// The verifier fails the throughput field below the SKU floor (H100/H200: 501,300 milli-TFLOPS). After each job the agent signs its report with AGENT_PRIVATE_KEY and Attesta relays it
+// (no gas needed). Register the node first: node daemons/verifier-node.ts.
 process.env.TZ = 'UTC'; // all times are UTC
 import { spawn } from 'node:child_process';
 import { createClient } from '../src/sdk/client.ts';
 import { signerFromKey } from '../src/trust/signing.ts';
 import { sampleGpus, signedMeter, signedReport, simulatedSamples, type GpuSample } from './agent-core.ts';
+import { ProviderReporter } from '../src/verifierLink/agent.ts';
+import { runBench } from '@attesta/core/collectors';
 
 const env = process.env;
 const need = (k: string) => env[k] ?? (console.error(`missing ${k}`), process.exit(1));
@@ -24,6 +34,10 @@ const sku = env.SKU ?? 'H100';
 const simulate = env.SIMULATE === '1';
 const nowS = () => Math.floor(Date.now() / 1000);
 
+const reporter =
+  env.VERIFIER_REPORTS === '1'
+    ? new ProviderReporter({ uuids, gpuName: need('VERIFIER_GPU_NAME'), vramMib: Number(need('VERIFIER_VRAM_MIB')), tflopsMilli: Number(env.VERIFIER_TFLOPS_MILLI ?? (env.VERIFIER_BENCH ? 0 : need('VERIFIER_TFLOPS_MILLI'))), signTypedData: (td) => signer.signTypedData(td), nowS, log: (m) => console.log(m) })
+    : null;
 const samples = new Map<string, GpuSample[]>(); // job -> samples this interval
 const started = new Set<string>();
 let lastNodeAttest = 0;
@@ -40,14 +54,27 @@ async function loop() {
     lastNodeAttest = nowS();
   }
   const hb: any = await client.providers.heartbeat([{ node_id: nodeId, available: true }]);
+  reporter?.seen(new Set((hb.assignments as any[]).filter((a) => a.node_id === nodeId && a.action !== 'stop').map((a) => a.job_id)));
   for (const a of hb.assignments as any[]) {
     if (a.node_id !== nodeId) continue;
     if (a.action === 'run' && !started.has(a.job_id)) {
       started.add(a.job_id);
-      if (env.RUN_HOOK) {
+      const hook = () => {
+        if (!env.RUN_HOOK) return;
         const child = spawn(env.RUN_HOOK, { stdio: 'inherit', env: { ...env, JOB_ID: a.job_id, IMAGE: a.workload?.image ?? '', COMMAND: a.workload?.command ?? '' } });
         child.on('error', (e) => console.error(`RUN_HOOK failed for ${a.job_id}: ${e.message}`));
-      }
+      };
+      // the throughput benchmark runs first, on idle GPUs, then the workload starts (not awaited: the loop goes on)
+      if (reporter && env.VERIFIER_BENCH && !simulate) {
+        const jobId = a.job_id;
+        runBench(env.VERIFIER_BENCH.split(' ').filter(Boolean))
+          .then((b) => {
+            reporter.measured(jobId, b.tflopsMilli);
+            console.log(`job ${jobId} benchmark: ${b.tflopsMilli / 1000} TFLOPS (lowest of ${b.gpus.length} GPU(s))`);
+          })
+          .catch((e) => console.error(`job ${jobId} benchmark failed (${(e as Error).message}); reporting VERIFIER_TFLOPS_MILLI`))
+          .finally(hook);
+      } else hook();
     }
     if (a.state === 'provisioning' && !a.attested) {
       const { report, signature } = await signedReport(signer, { node_id: nodeId, platform: 'gpu', gpu_uuids: uuids, measurement, nonce: a.attestation_nonce }, nowS());
@@ -61,12 +88,17 @@ async function loop() {
       if (nowS() >= a.interval.end && !a.interval.metered) {
         const { meter, signature } = await signedMeter(signer, { job_id: a.job_id, interval_index: a.interval.index, interval_start: a.interval.start, interval_end: a.interval.end, gpu_uuids: uuids, attestation_quote_hash: a.attestation_hash ?? '' }, s);
         await client.providers.pushMeter(a.job_id, meter, signature);
+        reporter?.meter(a.job_id, meter.interval_start, meter.interval_end, meter.health !== 'fail' && meter.ecc_uncorrected === 0);
         samples.delete(a.job_id);
         console.log(`job ${a.job_id} interval ${a.interval.index} metered`);
       }
     }
-    if (a.action === 'stop') started.delete(a.job_id);
+    if (a.action === 'stop') {
+      started.delete(a.job_id);
+      reporter?.stopped(a.job_id);
+    }
   }
+  if (reporter) await reporter.tick(client.providers);
 }
 
 console.log(`provider agent ${signer.address} node ${nodeId} (${simulate ? 'simulated' : 'nvidia-smi'} telemetry)`);

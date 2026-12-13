@@ -1,4 +1,5 @@
 // Test harness: real API over HTTP, FakeBull + ManualClock so 15-minute intervals run instantly.
+import type { VerifierPort } from '../src/verifierLink/link.ts';
 import type { AddressInfo } from 'node:net';
 import { createApp, type App } from '../src/app.ts';
 import type { Store } from '../src/lib/store.ts';
@@ -38,11 +39,11 @@ export interface Prov {
 
 let seq = 0;
 
-export async function world(cfg: Record<string, unknown> = {}, opts: { store?: Store } = {}): Promise<World> {
+export async function world(cfg: Record<string, unknown> = {}, opts: { store?: Store; verifierPort?: VerifierPort } = {}): Promise<World> {
   const clock = new ManualClock();
-  const app = createApp({ clock, ...(opts.store ? { store: opts.store } : { dbPath: ':memory:' }), cfg: { bullMode: 'fake', intervalSeconds: 900, ...cfg } as any });
+  const app = createApp({ clock, ...(opts.verifierPort ? { verifierPort: opts.verifierPort } : {}), ...(opts.store ? { store: opts.store } : { dbPath: ':memory:' }), cfg: { bullMode: 'fake', intervalSeconds: 900, ...cfg } as any });
   await app.init();
-  const api = buildApi(app.market, app.fakeBull, app.x402, app.x402Chain);
+  const api = buildApi(app.market, app.fakeBull, app.x402, app.x402Chain, app.verifierLink);
   const server = api.server();
   await new Promise<void>((r) => server.listen(0, r));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;

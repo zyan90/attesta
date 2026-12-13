@@ -27,6 +27,11 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@attesta/client": "file:vendor/attesta-verifier/attesta-client-0.0.0.tgz",
+    "@attesta/contracts": "file:vendor/attesta-verifier/attesta-contracts-0.0.0.tgz",
+    "@attesta/core": "file:vendor/attesta-verifier/attesta-core-0.0.0.tgz",
+    "@attesta/market": "file:vendor/attesta-verifier/attesta-market-0.0.0.tgz",
+    "@attesta/verify": "file:vendor/attesta-verifier/attesta-verify-0.0.0.tgz",
     "@modelcontextprotocol/sdk": "1.32.2",
     "pg": "8.13.1",
     "viem": "2.57.20",

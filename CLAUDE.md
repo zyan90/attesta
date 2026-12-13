@@ -9,7 +9,7 @@ Attesta (zyan90/attesta) is an onchain-first H100/H200 marketplace on Robinhood 
 - Take 5% default, 3% for bonded_attested direct hosts; $1,000 USDG job cap until Bull is audited
 - Trust classes: aggregated, bonded_attested, confidential
 - 2-of-3 verifier panel, one seat openly held by Attesta
-- Token: deferred, do not implement, never a payment coin
+- Token: used only in the verifier protocol (fees, deposits, validator pay); never a payment coin for GPU rentals
 - H100/H200 only. Supply is direct hosts and Akash only
 - Pending defaults (configurable, don't silently change): bonds $500 / $2,000 / $5,000 confidential, INTERVAL_SECONDS=900, MIN_JOB_USDG=10, proprietary license
 

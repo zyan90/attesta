@@ -60,7 +60,7 @@ export async function startRuntime(app: App, opts: { port: number; host?: string
   const log = opts.log ?? defaultLog;
   const host = opts.host ?? LISTEN_HOST;
   const cap = opts.shutdownCapMs ?? SHUTDOWN_TICK_CAP_MS;
-  const server = buildApi(app.market, app.fakeBull, app.x402, app.x402Chain).server();
+  const server = buildApi(app.market, app.fakeBull, app.x402, app.x402Chain, app.verifierLink).server();
   await new Promise<void>((ok, fail) => {
     server.once('error', fail);
     server.listen(opts.port, host, () => {

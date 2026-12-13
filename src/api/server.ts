@@ -12,7 +12,8 @@ import type { FakeBull } from '../settlement/fakeBull.ts';
 import type { X402Routes } from '../x402/routes.ts';
 import type { FakeChain } from '../x402/facilitator.ts';
 import { toRaw } from '../lib/money.ts';
-import { forbidden, isAddress, sameAddr, utcMs } from '../lib/util.ts';
+import { forbidden, isAddress, notFound, sameAddr, utcMs } from '../lib/util.ts';
+import { LINK_COLL, linkView, type LinkRecord, type VerifierLink } from '../verifierLink/link.ts';
 import { LOCKED } from '../config.ts';
 
 interface Ctx {
@@ -89,7 +90,7 @@ export function previewView(p: Preview) {
   };
 }
 
-export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402Chain?: FakeChain) {
+export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402Chain?: FakeChain, link?: VerifierLink) {
   const routes: Route[] = [];
   const limiter = new StoreLimiter(m);
   const add = (method: string, path: string, h: Handler, opts: { idem?: boolean; status?: number; limited?: boolean } = {}) => {
@@ -134,6 +135,23 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
   add('POST', '/v1/jobs', ({ body, caller }) => m.launch(caller(), body ?? {}), { status: 201, idem: true });
   add('GET', '/v1/jobs', async ({ caller }) => ({ jobs: await m.listJobs(caller()) }));
   add('GET', '/v1/jobs/:id', ({ params, caller }) => m.getJob(caller(), params.id!));
+  // the onchain Attesta verifier's record of this job (log-only link): job key and verdict, never acted on
+  const buyerJob = (id: string, c: Caller) => {
+    const j = m.getJobDoc(id);
+    if (!sameAddr(j.buyer, c.key.wallet)) throw notFound('job');
+    return j;
+  };
+  const needLink = () => {
+    if (!link) throw conflict('verifier_off', 'the verifier link is off on this server');
+    return link;
+  };
+  add('GET', '/v1/jobs/:id/verifier', async ({ params, caller }) => {
+    const j = buyerJob(params.id!, caller());
+    return { job_id: j.id, verifier: link ? await link.buyerView(j) : linkView(m.d.store.get<LinkRecord>(LINK_COLL, j.id), LOCKED.chainId) };
+  });
+  // the buyer's usage report: GPU readings from inside the rental, then the buyer's signed commit (relayed, no gas)
+  add('POST', '/v1/jobs/:id/verifier/observation', ({ params, body, caller }) => needLink().buyerObserve(buyerJob(params.id!, caller()), body), { status: 202 });
+  add('POST', '/v1/jobs/:id/verifier/commit', ({ params, body, caller }) => needLink().buyerCommit(buyerJob(params.id!, caller()), String(body?.signature ?? '')), { status: 202 });
   add('POST', '/v1/jobs/:id/funded', ({ params, body, caller }) => m.confirmFunded(caller(), params.id!, body ?? {}), { status: 202, idem: true });
   add('POST', '/v1/jobs/:id/close', ({ params, body, caller }) => m.close(caller(), params.id!, body?.preview_id, body?.reason), { status: 202, idem: true });
   add('POST', '/v1/jobs/:id/extend', ({ params, body, caller }) => m.extend(caller(), params.id!, body?.preview_id, Number(body?.extra_hours)), { idem: true });
@@ -154,6 +172,33 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
   add('POST', '/v1/providers/me/heartbeat', ({ body, caller }) => m.heartbeat(caller(), body?.nodes));
   add('POST', '/v1/jobs/:id/attestation', ({ params, body, caller }) => m.attestJob(caller(), params.id!, body?.report, body?.signature));
   add('POST', '/v1/jobs/:id/meters', ({ params, body, caller }) => m.pushMeter(caller(), params.id!, body ?? {}), { status: 202 });
+  // the provider's side of the onchain verifier: node record and usage reports (signed by the agent key, relayed)
+  const providerJob = (id: string, c: Caller) => {
+    const p = m.myProvider(c);
+    const j = m.getJobDoc(id);
+    if (j.providerId !== p.id) throw notFound('job');
+    return j;
+  };
+  const myNode = (c: Caller, nodeId: unknown) => {
+    const p = m.myProvider(c);
+    const n = p.nodes.find((x) => x.nodeId === nodeId);
+    if (!n) throw notFound('node');
+    return { p, n };
+  };
+  add('GET', '/v1/providers/me/jobs/:id/verifier', async ({ params, caller }) => {
+    const j = providerJob(params.id!, caller());
+    return { job_id: j.id, verifier: await needLink().providerView(j) };
+  });
+  add('POST', '/v1/providers/me/jobs/:id/verifier/commit', ({ params, body, caller }) => needLink().providerCommit(providerJob(params.id!, caller()), body?.report, String(body?.signature ?? '')), { status: 202 });
+  add('POST', '/v1/providers/me/verifier-node/prepare', ({ body, caller }) => {
+    const { p, n } = myNode(caller(), body?.node_id);
+    return needLink().nodePrepare(p, n, String(body?.agent ?? ''), String(body?.gpu_name ?? ''), Number(body?.vram_mib));
+  });
+  add('GET', '/v1/providers/me/verifier-node/:nodeId', ({ params, caller }) => needLink().nodeView(myNode(caller(), params.nodeId).n));
+  add('POST', '/v1/providers/me/verifier-node', ({ body, caller }) => {
+    const { p, n } = myNode(caller(), body?.node_id);
+    return needLink().nodeRegister(p, n, body?.record, String(body?.signature ?? ''));
+  }, { status: 202 });
 
   // ---------------------------------------------------------------- local dev only (BULL_MODE=fake)
   // Stand-ins for a wallet sending Bull transactions, so the whole flow runs on one machine.
