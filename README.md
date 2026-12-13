@@ -63,6 +63,10 @@ Buyers approve Permit2 for USDG once (a `412 PERMIT2_ALLOWANCE_REQUIRED` says so
 - TypeScript: `src/sdk/client.ts` (`createClient`, incl. `client.x402.quote/hold`).
 - Python: [`sdk/python`](sdk/python) — `pip install "attesta[wallet] @ git+https://github.com/zyan90/attesta#subdirectory=sdk/python"` (the name `attesta` on PyPI belongs to someone else: never install it from PyPI), sync `Client` + `AsyncClient`, pydantic models, wallet sign-in and x402 payments. Its tests run against the real server.
 
+## Onchain verifier
+
+Attesta is the first marketplace on the onchain Attesta verifier ([zyan90/attesta-verifier](https://github.com/zyan90/attesta-verifier), MIT, Robinhood Chain 4663). The link is log-only and off by default: see [docs/verifier-link.md](docs/verifier-link.md). The frontend is [zyan90/attesta8](https://github.com/zyan90/attesta8).
+
 ## Provider agent
 
 ```sh
@@ -79,6 +83,7 @@ src/trust       signatures, attestation, metering, 2-of-3 panel, sanctions/geo
 src/engine      marketplace orchestration
 src/adapters    supply adapters (akash: Console API client, SDL builder, fake, adapter)
 src/api         REST /v1        src/mcp  MCP server        src/sdk  TS client
+src/verifierLink  log-only link to the onchain verifier (vendor/attesta-verifier: its SDK)
 daemons         provider agent
 test            acceptance + unit tests
 ```

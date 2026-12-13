@@ -13,6 +13,8 @@ WORKDIR /app
 
 # production dependencies only (no TypeScript compiler, no solc)
 COPY package.json package-lock.json ./
+# the onchain verifier SDK, vendored from zyan90/attesta-verifier (package.json file: dependencies)
+COPY vendor ./vendor
 RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 
 COPY src ./src

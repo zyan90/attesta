@@ -12,7 +12,8 @@ import type { FakeBull } from '../settlement/fakeBull.ts';
 import type { X402Routes } from '../x402/routes.ts';
 import type { FakeChain } from '../x402/facilitator.ts';
 import { toRaw } from '../lib/money.ts';
-import { forbidden, isAddress, sameAddr, utcMs } from '../lib/util.ts';
+import { forbidden, isAddress, notFound, sameAddr, utcMs } from '../lib/util.ts';
+import { LINK_COLL, linkView, type LinkRecord } from '../verifierLink/link.ts';
 import { LOCKED } from '../config.ts';
 
 interface Ctx {
@@ -134,6 +135,12 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
   add('POST', '/v1/jobs', ({ body, caller }) => m.launch(caller(), body ?? {}), { status: 201, idem: true });
   add('GET', '/v1/jobs', async ({ caller }) => ({ jobs: await m.listJobs(caller()) }));
   add('GET', '/v1/jobs/:id', ({ params, caller }) => m.getJob(caller(), params.id!));
+  // the onchain Attesta verifier's record of this job (log-only link): job key and verdict, never acted on
+  add('GET', '/v1/jobs/:id/verifier', ({ params, caller }) => {
+    const j = m.getJobDoc(params.id!);
+    if (!sameAddr(j.buyer, caller().key.wallet)) throw notFound('job');
+    return { job_id: j.id, verifier: linkView(m.d.store.get<LinkRecord>(LINK_COLL, j.id), LOCKED.chainId) };
+  });
   add('POST', '/v1/jobs/:id/funded', ({ params, body, caller }) => m.confirmFunded(caller(), params.id!, body ?? {}), { status: 202, idem: true });
   add('POST', '/v1/jobs/:id/close', ({ params, body, caller }) => m.close(caller(), params.id!, body?.preview_id, body?.reason), { status: 202, idem: true });
   add('POST', '/v1/jobs/:id/extend', ({ params, body, caller }) => m.extend(caller(), params.id!, body?.preview_id, Number(body?.extra_hours)), { idem: true });

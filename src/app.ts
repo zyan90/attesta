@@ -21,6 +21,7 @@ import { HttpAkash, type AkashClient } from './adapters/akash/client.ts';
 import { FakeAkash } from './adapters/akash/fake.ts';
 import { Facilitator, FakeChain, HttpChain, type X402Chain } from './x402/facilitator.ts';
 import { X402Routes } from './x402/routes.ts';
+import { VerifierLink, type VerifierPort } from './verifierLink/link.ts';
 
 export interface App {
   cfg: Config;
@@ -45,6 +46,8 @@ export interface App {
   store: Store;
   /** Watches broadcast pauses off the tick (chain executor only); started and stopped by the runtime. */
   confirmer?: Confirmer;
+  /** Link to the onchain Attesta verifier, log-only (ATTESTA_VERIFIER_MODE=log); absent when off. */
+  verifierLink?: VerifierLink;
 }
 
 /**
@@ -80,11 +83,11 @@ function liveSigner(cfg: Config, mode: string, name: string, spec: string, envKe
   });
 }
 
-type CfgOverride = Partial<Omit<Config, 'akash' | 'x402'>> & { akash?: Partial<Config['akash']>; x402?: Partial<Config['x402']> };
+type CfgOverride = Partial<Omit<Config, 'akash' | 'x402' | 'verifierLink'>> & { akash?: Partial<Config['akash']>; x402?: Partial<Config['x402']>; verifierLink?: Partial<Config['verifierLink']> };
 
-export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: string; store?: Store; log?: (m: string, x?: unknown) => void; onAlert?: (a: Alert) => void; obs?: Observability } = {}): App {
+export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: string; store?: Store; log?: (m: string, x?: unknown) => void; onAlert?: (a: Alert) => void; obs?: Observability; verifierPort?: VerifierPort } = {}): App {
   const base = loadConfig();
-  const cfg: Config = { ...base, ...opts.cfg, akash: { ...base.akash, ...opts.cfg?.akash }, x402: { ...base.x402, ...opts.cfg?.x402 } } as Config;
+  const cfg: Config = { ...base, ...opts.cfg, akash: { ...base.akash, ...opts.cfg?.akash }, x402: { ...base.x402, ...opts.cfg?.x402 }, verifierLink: { ...base.verifierLink, ...opts.cfg?.verifierLink } } as Config;
   const clock = opts.clock ?? systemClock;
   if (NETWORK.testnet) {
     if (cfg.bullMode === 'http') throw new Error('Bull has no Robinhood testnet deployment: use BULL_MODE=fake on CHAIN_NETWORK=robinhood-testnet (Bull is tested on mainnet with small amounts)');
@@ -106,6 +109,9 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
   const execSigner = httpBull ? liveSigner(cfg, 'BULL_MODE', 'EXECUTOR_SIGNER', cfg.executorSigner, cfg.executorPrivateKey, 'EXECUTOR_PRIVATE_KEY', 'the stream arbiter') : null;
   const prevSigner = httpBull && cfg.executorSignerPrev ? liveSigner(cfg, 'BULL_MODE', 'EXECUTOR_SIGNER_PREV', cfg.executorSignerPrev, cfg.executorPrevPrivateKey, 'EXECUTOR_PREV_PRIVATE_KEY', 'the previous arbiter, kept for in-flight streams') : null;
   const facSigner = httpX402 ? liveSigner(cfg, 'X402_MODE', 'X402_FACILITATOR_SIGNER', cfg.x402.facilitatorSigner, cfg.x402.facilitatorKey, 'X402_FACILITATOR_PRIVATE_KEY', 'pays settlement gas') : null;
+  // the onchain verifier's marketplace key (log-only link): a vault signer, like the executor; a test may inject the port
+  const linkOn = cfg.verifierLink.mode === 'log';
+  const linkSigner = linkOn && !opts.verifierPort ? liveSigner(cfg, 'ATTESTA_VERIFIER_MODE', 'ATTESTA_VERIFIER_SIGNER', cfg.verifierLink.signer, cfg.verifierLink.privateKey, 'ATTESTA_VERIFIER_PRIVATE_KEY', 'the verifier marketplace key') : null;
   if ((httpBull || httpX402) && zeroAddr(cfg.treasuryAddress)) throw new Error(`TREASURY_ADDRESS must be a real, non-zero wallet when ${httpBull ? 'BULL_MODE' : 'X402_MODE'}=http`);
   if (cfg.akash.mode === 'http' && !isPrivateKey(cfg.akash.agentKey)) throw new Error('AKASH_MODE=http requires AKASH_AGENT_KEY (signs Akash lease attestations and meters)');
   if (cfg.bullPartnerRef && !isAddress(cfg.bullPartnerRef)) throw new Error('BULL_PARTNER_REF must be a 0x address');
@@ -137,6 +143,7 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
     ['Attesta panel seat', attestaSeat],
   ];
   if (facSigner) roles.push(['x402 facilitator', facSigner.address]);
+  if (linkSigner) roles.push(['verifier marketplace key', linkSigner.address]);
   for (let i = 0; i < roles.length; i++) {
     for (let j = i + 1; j < roles.length; j++) {
       if (sameAddr(roles[i]![1], roles[j]![1])) throw new Error(`wallet roles must be different wallets: ${roles[i]![0]} and ${roles[j]![0]} are the same address`);
@@ -211,9 +218,24 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
     x402 = new X402Routes(market, new Facilitator(chain, clock, store), cfg.x402, cfg.treasuryAddress, cfg.publicBaseUrl);
   }
 
+  let verifierLink: VerifierLink | undefined;
+  if (linkOn) {
+    // the verifier SDK is imported only when the link is on; a test may pass its own port
+    const portP: Promise<VerifierPort> = opts.verifierPort
+      ? Promise.resolve(opts.verifierPort)
+      : import('./verifierLink/port.ts').then((m) => m.verifierPort({ signer: linkSigner!, marketId: cfg.verifierLink.marketId, chainId: NETWORK.chainId, rpcUrl: cfg.verifierLink.rpcUrl }));
+    const port: VerifierPort = {
+      registerJob: async (j) => (await portP).registerJob(j),
+      closeJob: async (k) => (await portP).closeJob(k),
+      verdictOf: async (k) => (await portP).verdictOf(k),
+    };
+    verifierLink = new VerifierLink({ store, port, nodes: cfg.verifierLink.nodes, since: cfg.verifierLink.since, now: () => clock.now(), log: (m) => market.log(m) });
+  }
+
   return {
     cfg,
     obs,
+    ...(verifierLink ? { verifierLink } : {}),
     panel,
     store,
     market,
@@ -253,6 +275,8 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
       // adapters first: refresh lease liveness and inventory before the engine judges staleness
       if (akash) await akash.tick();
       await market.tick();
+      // the onchain verifier link (log-only): after the engine, and it never fails the tick
+      if (verifierLink) await verifierLink.pass().catch((e) => market.log(`verifier link: ${(e as Error)?.message || String(e)}`));
       obs.observe('attesta_tick_duration_ms', performance.now() - t0);
       // live modes: keep the OFAC list fresh (checked every 10 min, downloaded once a day)
       if (liveMoney && Date.now() - lastListCheck > 600_000) {

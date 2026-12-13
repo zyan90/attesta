@@ -11,6 +11,8 @@ WORKDIR /app
 
 # root production dependencies (src/config.ts and what it imports: viem, ...)
 COPY package.json package-lock.json ./
+# the onchain verifier SDK, vendored from zyan90/attesta-verifier (package.json file: dependencies)
+COPY vendor ./vendor
 RUN npm ci --omit=dev --no-audit --no-fund
 
 # the indexer's own dependencies (ponder, hono)

@@ -111,6 +111,8 @@ export function createClient(opts: ClientOptions) {
       launch: (req: { preview_id: string; quote_id?: string; reserve_id?: string; workload?: { image?: string; command?: string; ports?: number[] } }) => call('POST', '/v1/jobs', req, true),
       funded: (id: string, stream_key: string, stream_id: string, tx_hashes?: string[]) => call('POST', `/v1/jobs/${id}/funded`, { stream_key, stream_id, tx_hashes }, true),
       get: (id: string) => call('GET', `/v1/jobs/${id}`),
+      /** The onchain Attesta verifier's record of the job (log-only): job key and verdict. */
+      verifier: (id: string) => call('GET', `/v1/jobs/${id}/verifier`),
       list: () => call('GET', '/v1/jobs'),
       close: (id: string, preview_id: string, reason?: string) => call('POST', `/v1/jobs/${id}/close`, { preview_id, reason }, true),
       extend: (id: string, preview_id: string, extra_hours: number) => call('POST', `/v1/jobs/${id}/extend`, { preview_id, extra_hours }, true),

@@ -157,6 +157,24 @@ export interface Config {
   corsOrigins: string[];
   /** Bearer token for GET /metrics; the endpoint is off when empty. */
   metricsToken: string;
+  /**
+   * Link to the onchain Attesta verifier (zyan90/attesta-verifier). `off` (default) does nothing; `log` mirrors
+   * each rental onto the verifier and records its verdict next to the job, never acting on it (src/verifierLink).
+   */
+  verifierLink: {
+    mode: 'off' | 'log';
+    /** the marketplace id from registerMarketplace on the verifier registry */
+    marketId: number;
+    /** env | turnkey:<org>:<0xaddress> | aws-kms:<key>:<0xaddress>; the marketplace key (env only on testnet) */
+    signer: string;
+    /** key for ATTESTA_VERIFIER_SIGNER=env */
+    privateKey: string;
+    rpcUrl: string;
+    /** Attesta node id -> verifier node index, as JSON */
+    nodes: Record<string, number>;
+    /** jobs created before this time (ms) are never linked */
+    since: number;
+  };
   executorAddress: string;
   treasuryAddress: string;
   // pending defaults
@@ -275,6 +293,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     sentryDsn: str(env.SENTRY_DSN, ''),
     corsOrigins: list(env.CORS_ORIGINS).map((o) => o.replace(/\/$/, '')),
     metricsToken: str(env.METRICS_TOKEN, ''),
+    verifierLink: {
+      mode: mode('ATTESTA_VERIFIER_MODE', env.ATTESTA_VERIFIER_MODE, ['off', 'log'], 'off'),
+      marketId: num(env.ATTESTA_VERIFIER_MARKET_ID, 0),
+      signer: str(env.ATTESTA_VERIFIER_SIGNER, ''),
+      privateKey: str(env.ATTESTA_VERIFIER_PRIVATE_KEY, ''),
+      rpcUrl: str(env.ATTESTA_VERIFIER_RPC_URL, NETWORK.rpc),
+      nodes: verifierNodes(env.ATTESTA_VERIFIER_NODES),
+      since: env.ATTESTA_VERIFIER_SINCE ? Date.parse(env.ATTESTA_VERIFIER_SINCE) : 0,
+    },
     executorAddress: str(env.EXECUTOR_ADDRESS, '0x000000000000000000000000000000000000E1EC'),
     treasuryAddress: str(env.TREASURY_ADDRESS, '0x000000000000000000000000000000000000A77E'),
     intervalSeconds: num(env.INTERVAL_SECONDS, 15 * 60),
@@ -320,6 +347,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return validate(cfg);
 }
 
+/** ATTESTA_VERIFIER_NODES: a JSON object of Attesta node id -> verifier node index (a whole number). */
+function verifierNodes(raw: string | undefined): Record<string, number> {
+  if (!raw?.trim()) return {};
+  let v: unknown;
+  try {
+    v = JSON.parse(raw);
+  } catch {
+    throw new Error('config: ATTESTA_VERIFIER_NODES must be JSON like {"node-1": 0}');
+  }
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('config: ATTESTA_VERIFIER_NODES must be a JSON object');
+  for (const [k, n] of Object.entries(v)) if (!Number.isInteger(n) || (n as number) < 0) throw new Error(`config: ATTESTA_VERIFIER_NODES.${k} must be a whole number >= 0`);
+  return v as Record<string, number>;
+}
+
 /** Refuse to start on settings that would misbehave silently. */
 function validate(cfg: Config): Config {
   const fail = (m: string) => {
@@ -360,7 +401,16 @@ function validate(cfg: Config): Config {
   if (cfg.verifierUrls.some((u) => !/^https?:\/\/\S+$/.test(u))) fail('VERIFIER_URLS must be comma-separated http(s) URLs');
   if (cfg.attestaSeatAddress && !/^0x[0-9a-fA-F]{40}$/.test(cfg.attestaSeatAddress)) fail('ATTESTA_SEAT_ADDRESS must be a 0x address');
   if (cfg.verifierKeys.some((k) => !key.test(k))) fail('VERIFIER_KEYS must be comma-separated 0x private keys (64 hex characters each)');
-  for (const [k, v] of Object.entries({ EXECUTOR_SIGNER: cfg.executorSigner, EXECUTOR_SIGNER_PREV: cfg.executorSignerPrev, X402_FACILITATOR_SIGNER: cfg.x402.facilitatorSigner })) {
+  const vl = cfg.verifierLink;
+  if (vl.mode === 'log') {
+    if (!Number.isInteger(vl.marketId) || vl.marketId < 1) fail('ATTESTA_VERIFIER_MARKET_ID must be the marketplace id from registerMarketplace (a whole number >= 1)');
+    if (!vl.signer) fail('ATTESTA_VERIFIER_SIGNER is required when ATTESTA_VERIFIER_MODE=log');
+    if (vl.signer.trim() === 'env' && !NETWORK.testnet) fail('ATTESTA_VERIFIER_SIGNER=env is for CHAIN_NETWORK=robinhood-testnet only; mainnet signs through Turnkey or AWS KMS');
+  }
+  if (!/^https?:\/\/\S+$/.test(vl.rpcUrl)) fail('ATTESTA_VERIFIER_RPC_URL must be an http(s) URL');
+  if (!Number.isFinite(vl.since)) fail('ATTESTA_VERIFIER_SINCE must be an ISO time such as 2026-12-13T00:00:00Z');
+  if (vl.privateKey && !key.test(vl.privateKey)) fail('ATTESTA_VERIFIER_PRIVATE_KEY must be a 0x private key (64 hex characters)');
+  for (const [k, v] of Object.entries({ EXECUTOR_SIGNER: cfg.executorSigner, EXECUTOR_SIGNER_PREV: cfg.executorSignerPrev, X402_FACILITATOR_SIGNER: cfg.x402.facilitatorSigner, ATTESTA_VERIFIER_SIGNER: vl.signer })) {
     try {
       parseSignerSpec(k, v);
     } catch (e) {
