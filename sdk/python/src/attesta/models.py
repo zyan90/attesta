@@ -20,6 +20,8 @@ class SkuInfo(_M):
     vram_gb: int
     gpus_min: int
     gpus_max: int
+    # offers listed for this SKU right now (servers before 2026-12-14 omit it)
+    available: Optional[int] = None
 
 
 class Offer(_M):

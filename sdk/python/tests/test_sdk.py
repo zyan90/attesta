@@ -37,6 +37,9 @@ def test_catalog_and_typed_models(server):
     c = Client(server)
     skus = c.skus.list()
     assert [s.id for s in skus] == ["H100", "H200"] and isinstance(skus[0], models.SkuInfo)
+    assert skus[0].available == 1 and skus[1].available == 0
+    cfg = c.config.get()
+    assert cfg["chain_id"] == 4663 and cfg["panel"] == {"size": 3, "threshold": 2}
     offers = c.offers.search(sku="H100")
     assert offers and isinstance(offers[0], models.Offer)
     q = c.quotes.create(sku="H100", gpus=1, trust_class="bonded_attested", hours=6)

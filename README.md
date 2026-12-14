@@ -60,6 +60,8 @@ Buyers approve Permit2 for USDG once (a `412 PERMIT2_ALLOWANCE_REQUIRED` says so
 
 ## SDKs
 
+The public endpoints (`/v1/health`, `/v1/config`, `/v1/skus`, `/v1/offers`) are described in [docs/api.md](docs/api.md).
+
 - TypeScript: `src/sdk/client.ts` (`createClient`, incl. `client.x402.quote/hold`).
 - Python: [`sdk/python`](sdk/python) — `pip install "attesta[wallet] @ git+https://github.com/zyan90/attesta#subdirectory=sdk/python"` (the name `attesta` on PyPI belongs to someone else: never install it from PyPI), sync `Client` + `AsyncClient`, pydantic models, wallet sign-in and x402 payments. Its tests run against the real server.
 

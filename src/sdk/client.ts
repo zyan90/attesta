@@ -102,6 +102,9 @@ export function createClient(opts: ClientOptions) {
         return r;
       },
     },
+    /** chain id, contract addresses (USDG, Bull, the verifier), caps and the verifier panel */
+    config: { get: () => call('GET', '/v1/config') },
+    /** every enabled SKU; `available` is how many offers it has right now */
     skus: { list: () => call('GET', '/v1/skus') },
     offers: { search: (q: Record<string, unknown> = {}) => call('GET', `/v1/offers${qs(q)}`) },
     quotes: { create: (req: { sku: Sku; gpus: number; trust_class: string; hours?: number; cap_usdg?: string; region?: string; offer_id?: string }) => call('POST', '/v1/quotes', req) },

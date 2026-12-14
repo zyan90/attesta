@@ -1,0 +1,67 @@
+# Public API
+
+Base URL: `https://api.attestagpu.xyz`. JSON in and out; errors are `{ "error": { "code", "message", "details?" } }`. All times are UTC. The endpoints below need no key; everything else (quotes, jobs, providers, policy) is in the SDKs (`src/sdk/client.ts`, [`sdk/python`](../sdk/python)).
+
+## GET /v1/health
+
+Liveness: `status`, `time_utc`, `bullMode`, `chainId` and how this request was classified at the edge. Never includes keys or wallet addresses.
+
+## GET /v1/config
+
+The public chain, contract and product parameters, read from the pins and config the API runs on (`LOCKED` and the env in `src/config.ts`, the verifier deployment record in `@attesta/contracts`). Clients should read these here instead of copying them.
+
+```json
+{
+  "network": "robinhood",
+  "chain_id": 4663,
+  "testnet": false,
+  "explorer": "https://robinhoodchain.blockscout.com",
+  "public_rpc_url": "https://rpc.mainnet.chain.robinhood.com",
+  "usdg": { "address": "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168", "decimals": 6 },
+  "bull": {
+    "mode": "http",
+    "stream": "0x80ad26c36aAcfC4b846B8B81AA2C7Acc762f9e39",
+    "selectors": { "approve": "0x095ea7b3", "create_stream": "0x7257808e" }
+  },
+  "verifier": {
+    "registry": "0xB2c9002fC057d5A7499b7402dB18DB44440b73C0",
+    "fees": "0x3F46c7Ab4bf94312e0b6223a1764c36078AcDE6A",
+    "subsidy": "0x52DB7bC46a2963FcD9D175EE4d285AcaF21cE766"
+  },
+  "tiers": [
+    { "id": "aggregated", "fee_bps": 500 },
+    { "id": "bonded_attested", "fee_bps": 300 }
+  ],
+  "caps": { "max_job_usdg": "1000", "min_job_usdg": "10", "interval_seconds": 900, "max_gpus": 8 },
+  "panel": { "size": 3, "threshold": 2 }
+}
+```
+
+| Field | Source |
+|---|---|
+| `chain_id`, `usdg`, `bull.*` | `LOCKED` pins (`CHAIN_NETWORK` picks the network) |
+| `verifier` | `addressesFor(chain_id)` from `@attesta/contracts`; `null` on a chain with no verifier deployment |
+| `tiers` | trust classes a buyer can book now (`confidential` only with `CONFIDENTIAL_CLASS_ENABLED`), each with Attesta's fee |
+| `caps.interval_seconds` | `INTERVAL_SECONDS` (default 900) |
+| `caps.min_job_usdg` | `MIN_JOB_USDG` (default 10) |
+| `caps.max_job_usdg` | `LOCKED.maxJobUsdg` (until Bull is audited) |
+| `panel` | the verifier quorum: `threshold` of `size` signed votes release an interval |
+
+Values are public; the RPC is the network's public endpoint, never the operator's own.
+
+## GET /v1/skus
+
+Every enabled GPU product. `available` is how many offers `GET /v1/offers?sku=<id>` would list right now, across all GPU counts, so a client can hide or disable SKUs with nothing on offer without a request per SKU.
+
+```json
+{ "skus": [
+  { "id": "H100", "vram_gb": 80, "gpus_min": 1, "gpus_max": 8, "available": 7 },
+  { "id": "H200", "vram_gb": 141, "gpus_min": 1, "gpus_max": 8, "available": 4 }
+] }
+```
+
+`available` was added on 2026-12-14; the other fields are unchanged.
+
+## GET /v1/offers
+
+Live offers, cheapest first. Query: `sku`, `gpus` (exact count; omit for any), `region`, `trust_class`, `max_usd_per_hour`, `limit` (default 20). Rate-limited.
