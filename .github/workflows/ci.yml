@@ -32,6 +32,9 @@ jobs:
       # dev dependencies too (stricter than the line above)
       - run: npm audit --audit-level=high
       - run: npm run typecheck
+      - name: TypeScript SDK builds as a package
+        working-directory: sdk/typescript
+        run: npm run build && npm run smoke && npm pack --dry-run
       - name: test (SQLite)
         run: npm test
       - name: test (Postgres)

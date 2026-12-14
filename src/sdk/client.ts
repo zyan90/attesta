@@ -1,5 +1,21 @@
 // @attesta/sdk — thin typed client for the REST API. It never sends a transaction: launch,
 // extend and close return Bull transactions for your wallet (or session key) to sign.
+import { createPaymentPayload, serverNowS } from './x402.ts';
+
+/** UTF-8 <-> base64 without Node's Buffer, so the SDK also runs in browsers and edge runtimes. */
+function toB64(text: string): string {
+  let bin = '';
+  for (const b of new TextEncoder().encode(text)) bin += String.fromCharCode(b);
+  return btoa(bin);
+}
+function fromB64(b64: string): string {
+  return new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
+}
+
+/** Package version (kept equal to sdk/typescript/package.json; the release workflow checks it). */
+export const SDK_VERSION = '0.1.0';
+
+
 /** GPU products. RTX4090 is a test GPU the server accepts only when it runs with ENABLE_TEST_SKU=1. */
 export type Sku = 'H100' | 'H200' | 'RTX4090';
 
@@ -37,7 +53,7 @@ export function createClient(opts: ClientOptions) {
   const f = opts.fetch ?? fetch;
   let apiKey = opts.apiKey;
   const call = async <T = any>(method: string, path: string, body?: unknown, idem = false): Promise<T> => {
-    const headers: Record<string, string> = { 'content-type': 'application/json', 'user-agent': 'attesta-sdk/ts/0.1.0' };
+    const headers: Record<string, string> = { 'content-type': 'application/json', 'user-agent': `attesta-sdk/ts/${SDK_VERSION}` };
     if (apiKey) headers.authorization = `Bearer ${apiKey}`;
     if (idem) headers['idempotency-key'] = crypto.randomUUID();
     const res = await f(opts.baseUrl.replace(/\/$/, '') + path, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
@@ -56,9 +72,8 @@ export function createClient(opts: ClientOptions) {
    * Permit2 for USDG once (a 412 says so). `maxUsdg` refuses to pay more than you expect.
    */
   const x402Post = async <T = any>(path: string, body: unknown, signer: X402Signer, maxUsdg = '1'): Promise<X402Result<T>> => {
-    const { createPaymentPayload, serverNowS } = await import('../x402/protocol.ts');
-    const url = opts.baseUrl.replace(/\/$/, '') + path;
-    const init = (extra: Record<string, string> = {}) => ({ method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': 'attesta-sdk/ts/0.1.0', ...extra }, body: JSON.stringify(body) });
+        const url = opts.baseUrl.replace(/\/$/, '') + path;
+    const init = (extra: Record<string, string> = {}) => ({ method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': `attesta-sdk/ts/${SDK_VERSION}`, ...extra }, body: JSON.stringify(body) });
     const first = await f(url, init());
     if (first.status !== 402) {
       const j: any = await first.json().catch(() => ({}));
@@ -67,17 +82,17 @@ export function createClient(opts: ClientOptions) {
     }
     const hdr = first.headers.get('payment-required');
     if (!hdr) throw new AttestaError(402, 'invalid_payment_requirements', '402 without a PAYMENT-REQUIRED header');
-    const required = JSON.parse(Buffer.from(hdr, 'base64').toString('utf8'));
+    const required = JSON.parse(fromB64(hdr));
     const accepted = required.accepts?.find((a: any) => a.scheme === 'exact' && a.extra?.assetTransferMethod === 'permit2');
     if (!accepted) throw new AttestaError(402, 'invalid_scheme', 'no supported payment option offered');
     const maxRaw = BigInt(Math.round(Number(maxUsdg) * 1e6));
     if (BigInt(accepted.amount) > maxRaw) throw new AttestaError(402, 'price_too_high', `server asks ${Number(accepted.amount) / 1e6} USDG, above your max ${maxUsdg}`);
     // sign against the server's (chain-aligned) clock, not ours
     const payload = await createPaymentPayload(signer, required, accepted, serverNowS(first.headers.get('date')));
-    const paid = await f(url, init({ 'payment-signature': Buffer.from(JSON.stringify(payload)).toString('base64') }));
+    const paid = await f(url, init({ 'payment-signature': toB64(JSON.stringify(payload)) }));
     const j: any = await paid.json().catch(() => ({}));
     const pr = paid.headers.get('payment-response');
-    const payment = pr ? JSON.parse(Buffer.from(pr, 'base64').toString('utf8')) : null;
+    const payment = pr ? JSON.parse(fromB64(pr)) : null;
     if (!paid.ok) throw new AttestaError(paid.status, j?.error?.code ?? (paid.status === 402 ? (j?.error ?? 'payment_failed') : 'http_error'), typeof j?.error === 'string' ? j.error : (j?.error?.message ?? paid.statusText), { payment });
     return { data: j as T, payment };
   };

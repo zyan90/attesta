@@ -1,0 +1,27 @@
+{
+  "name": "@attesta/sdk",
+  "version": "0.1.0",
+  "description": "TypeScript client for the Attesta API: attested H100/H200 GPU time paid in USDG on Robinhood Chain",
+  "license": "UNLICENSED",
+  "author": "zyan",
+  "homepage": "https://www.attestagpu.xyz",
+  "repository": { "type": "git", "url": "git+https://github.com/zyan90/attesta.git", "directory": "sdk/typescript" },
+  "bugs": { "url": "https://github.com/zyan90/attesta/issues" },
+  "keywords": ["attesta", "gpu", "h100", "h200", "usdg", "robinhood-chain", "x402"],
+  "type": "module",
+  "main": "./dist/client.js",
+  "types": "./dist/client.d.ts",
+  "exports": {
+    ".": { "types": "./dist/client.d.ts", "default": "./dist/client.js" },
+    "./package.json": "./package.json"
+  },
+  "files": ["dist", "README.md"],
+  "sideEffects": false,
+  "engines": { "node": ">=20" },
+  "publishConfig": { "access": "public" },
+  "scripts": {
+    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json",
+    "smoke": "node smoke.mjs",
+    "prepack": "npm run build"
+  }
+}

@@ -3,12 +3,24 @@ requires = ["hatchling>=1.24"]
 build-backend = "hatchling.build"
 
 [project]
-name = "attesta"
+# Distribution name: "attesta" on PyPI belongs to someone else. The import name stays `attesta`.
+name = "attestagpu"
+# kept equal to __version__ in src/attesta/client.py (the release workflow checks it)
 version = "0.1.0"
 description = "Python SDK for Attesta: attested H100/H200 GPU time paid in USDG on Robinhood Chain"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "Proprietary" }
+authors = [{ name = "zyan" }]
+keywords = ["attesta", "gpu", "h100", "h200", "usdg", "robinhood-chain", "x402"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "License :: Other/Proprietary License",
+  "Operating System :: OS Independent",
+  "Typing :: Typed",
+  "Framework :: Pydantic :: 2",
+]
 dependencies = [
   "httpx>=0.27,<1",
   "pydantic>=2.6,<3",
@@ -19,9 +31,19 @@ dependencies = [
 wallet = ["eth-account>=0.13,<0.14"]
 dev = ["eth-account>=0.13,<0.14", "pytest>=8", "pytest-asyncio>=0.23"]
 
+[project.urls]
+Homepage = "https://www.attestagpu.xyz"
+Source = "https://github.com/zyan90/attesta/tree/main/sdk/python"
+Issues = "https://github.com/zyan90/attesta/issues"
+API = "https://github.com/zyan90/attesta/blob/main/docs/api.md"
+
+[tool.hatch.build.targets.sdist]
+include = ["src/attesta", "tests", "README.md", "pyproject.toml"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/attesta"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
