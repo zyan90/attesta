@@ -44,8 +44,9 @@ test('catalog, quotes, MCP and x402 text', async () => {
   const w = await world({ x402: { mode: 'fake' } });
   try {
     const skus: any = await w.buyer.client.skus.list();
-    const expected = [{ id: 'H100', vram_gb: 80, gpus_min: 1, gpus_max: 8 }, { id: 'H200', vram_gb: 141, gpus_min: 1, gpus_max: 8 }];
-    if (ON) expected.push({ id: 'RTX4090', vram_gb: 24, gpus_min: 1, gpus_max: 1 });
+    // available: offers listed now (none in this world)
+    const expected = [{ id: 'H100', vram_gb: 80, gpus_min: 1, gpus_max: 8, available: 0 }, { id: 'H200', vram_gb: 141, gpus_min: 1, gpus_max: 8, available: 0 }];
+    if (ON) expected.push({ id: 'RTX4090', vram_gb: 24, gpus_min: 1, gpus_max: 1, available: 0 });
     assert.deepEqual(skus.skus ?? skus, expected);
 
     const q4090 = await apiError(w.buyer.client.quotes.create({ sku: 'RTX4090', gpus: 1, trust_class: 'aggregated', hours: 6 }));

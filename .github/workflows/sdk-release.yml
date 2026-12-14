@@ -1,0 +1,109 @@
+# Releases the SDKs: @attesta/sdk on npm (sdk/typescript, source src/sdk) and attestagpu on PyPI
+# (sdk/python). A tag push sdk-v<version> is a real release; the tag must equal every version field.
+# Run it by hand (workflow_dispatch) for a dry run: build, test and pack only, nothing is published.
+#
+# One-time setup by the owner before the first tag:
+#   npm:  an npm token with publish rights on the @attesta scope, saved as the NPM_TOKEN secret
+#   PyPI: a trusted publisher for the project "attestagpu" (this repository, workflow sdk-release.yml,
+#         environment "pypi"), and a GitHub environment named "pypi"
+name: sdk-release
+on:
+  push:
+    tags: ['sdk-v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          registry-url: https://registry.npmjs.org
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - name: versions agree (and match the tag on a release)
+        id: version
+        run: |
+          ts=$(node -p "require('./sdk/typescript/package.json').version")
+          ts_src=$(sed -nE "s/^export const SDK_VERSION = '([^']+)';/\1/p" src/sdk/client.ts)
+          py=$(sed -nE 's/^version = "([^"]+)"/\1/p' sdk/python/pyproject.toml)
+          py_src=$(sed -nE 's/^__version__ = "([^"]+)"/\1/p' sdk/python/src/attesta/client.py)
+          echo "package.json=$ts SDK_VERSION=$ts_src pyproject=$py __version__=$py_src"
+          [ -n "$ts" ] && [ "$ts" = "$ts_src" ] && [ "$ts" = "$py" ] && [ "$ts" = "$py_src" ] || { echo "SDK versions differ"; exit 1; }
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then
+            [ "${GITHUB_REF_NAME}" = "sdk-v$ts" ] || { echo "tag ${GITHUB_REF_NAME} is not sdk-v$ts"; exit 1; }
+          fi
+          echo "version=$ts" >> "$GITHUB_OUTPUT"
+      - run: npm run typecheck
+      - name: test the client against the real server
+        run: node --test --test-concurrency=1 test/x402.test.ts test/public-config.test.ts test/acceptance.test.ts
+      - name: build and check the npm package
+        working-directory: sdk/typescript
+        run: |
+          npm run build
+          npm run smoke
+          npm pack
+          npm publish --dry-run --access public
+      - name: test the Python SDK against the real server
+        working-directory: sdk/python
+        run: |
+          pip install -e ".[dev]"
+          pytest -q
+      - name: build and check the Python package
+        working-directory: sdk/python
+        run: |
+          pip install build twine
+          python -m build
+          twine check dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk-packages
+          path: |
+            sdk/typescript/*.tgz
+            sdk/python/dist/*
+          if-no-files-found: error
+
+  publish-npm:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # npm provenance
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          registry-url: https://registry.npmjs.org
+      - run: npm ci
+      - name: publish @attesta/sdk
+        working-directory: sdk/typescript
+        run: npm publish --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  publish-pypi:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write # PyPI trusted publishing, no stored token
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdk-packages
+          path: packages
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: packages/python/dist # upload-artifact strips the common sdk/ prefix

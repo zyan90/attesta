@@ -496,8 +496,9 @@ export class Market {
   }
 
   // ------------------------------------------------------------------ catalog
+  /** Every enabled SKU, with `available`: how many offers GET /v1/offers would list for it right now (any GPU count). */
   skus() {
-    return LOCKED.skus.map((id) => ({ id, vram_gb: LOCKED.vramGb[id], gpus_min: 1, gpus_max: LOCKED.maxGpusPerSku[id] }));
+    return LOCKED.skus.map((id) => ({ id, vram_gb: LOCKED.vramGb[id], gpus_min: 1, gpus_max: LOCKED.maxGpusPerSku[id], available: this.offers({ sku: id, limit: Infinity }).length }));
   }
 
   offers(q: { sku?: Sku; gpus?: number; region?: string; trust_class?: TrustClass; max_usd_per_hour?: string; limit?: number } = {}) {

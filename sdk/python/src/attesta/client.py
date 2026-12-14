@@ -80,6 +80,12 @@ class Auth(_Namespace):
         return self._send(Request("POST", "/v1/auth/challenge", {"wallet": wallet, "purpose": "loosen_policy", "changes": changes}))
 
 
+class Config(_Namespace):
+    def get(self):
+        """GET /v1/config: chain id, contract addresses, caps and the verifier panel (a plain dict)."""
+        return self._send(Request("GET", "/v1/config"))
+
+
 class Skus(_Namespace):
     def list(self):
         return self._send(Request("GET", "/v1/skus", model=m.SkuInfo, many="skus"))
@@ -180,6 +186,7 @@ class _Base:
         self.api_key = api_key
         send = self._send
         self.auth = Auth(send)
+        self.config = Config(send)
         self.skus = Skus(send)
         self.offers = Offers(send)
         self.quotes = Quotes(send)
