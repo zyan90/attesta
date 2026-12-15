@@ -64,4 +64,4 @@ Every enabled GPU product. `available` is how many offers `GET /v1/offers?sku=<i
 
 ## GET /v1/offers
 
-Live offers, cheapest first. Query: `sku`, `gpus` (exact count; omit for any), `region`, `trust_class`, `max_usd_per_hour`, `limit` (default 20). Rate-limited.
+Live offers, cheapest first. Query: `sku`, `gpus` (exact count; omit for any), `region`, `trust_class`, `max_usd_per_hour`, `limit` (1-100, default 20; anything else is `400 bad_limit`). Rate-limited.
