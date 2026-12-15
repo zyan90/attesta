@@ -38,12 +38,7 @@ export interface Provider {
   region: string;
   listed: boolean;
   delistReason?: string;
-  /**
-   * verifiedAt: when the bond was attached. checkedAt: the last time Bull was read for it (attach or
-   * re-check). problem: why the last reading refused it (ended, expiring, below floor); the provider
-   * stays delisted until a valid bond is attached again.
-   */
-  bond?: { agreementId: string; amountUsdg: string; verifiedAt: number; checkedAt?: number; problem?: string };
+  bond?: { agreementId: string; amountUsdg: string; verifiedAt: number };
   nodes: ProviderNode[];
   lastHeartbeatAt?: number;
   score: { verifiedIntervals: number; failedIntervals: number; failovers: number; slashes: number };
