@@ -128,11 +128,28 @@ export function startLeaderWorker(app: App, opts: { tickMs?: number; log: (m: st
     }
     await app.tick();
   };
+  // A pass can outlast the lease (many jobs, slow chain or Bull calls), so the leader also renews on its
+  // own timer, every third of the TTL, instead of only at the start of each pass: a standby never takes
+  // over while the leader is still working. A process whose event loop is stuck does not renew.
+  const ttl = opts.ttlMs ?? LEADER_TTL_MS;
+  const renew = setInterval(() => {
+    if (!leading) return;
+    try {
+      if (!lease.tryAcquire()) {
+        leading = false;
+        opts.log(`worker ${opts.holder} lost the leader lease during a pass; standing by after it`);
+      }
+    } catch (e) {
+      opts.log(`lease renewal failed: ${(e as Error)?.message || String(e)}`);
+    }
+  }, Math.max(25, Math.floor(ttl / 3)));
+  renew.unref();
   const w = startWorker(app, {
     ...(opts.tickMs ? { tickMs: opts.tickMs } : {}),
     log: opts.log,
     pass,
     onStop: () => {
+      clearInterval(renew);
       if (leading) lease.release();
       leading = false;
     },

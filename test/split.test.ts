@@ -50,6 +50,35 @@ test('of two worker replicas only the lease holder ticks; the standby takes over
   }
 });
 
+test('a pass longer than the lease TTL keeps the lease: the standby never ticks alongside it', async () => {
+  const store = memoryStore();
+  const a = counted(store);
+  const b = counted(store);
+  let running = 0;
+  let overlap = false;
+  const slow = async () => {
+    running++;
+    if (running > 1) overlap = true;
+    await sleep(500); // longer than the 150 ms TTL below
+    running--;
+  };
+  a.app.tick = slow;
+  b.app.tick = slow;
+  const wa = startLeaderWorker(a.app, { tickMs: 10, log: quiet, holder: 'worker-a', ttlMs: 150 });
+  await sleep(30);
+  const wb = startLeaderWorker(b.app, { tickMs: 10, log: quiet, holder: 'worker-b', ttlMs: 150 });
+  try {
+    await sleep(900);
+    assert.equal(wa.isLeader(), true, 'the leader renewed during its long passes');
+    assert.equal(wb.isLeader(), false);
+    assert.equal(overlap, false, 'never two passes at once');
+  } finally {
+    await wa.stop(1000);
+    await wb.stop(1000);
+    store.close();
+  }
+});
+
 test('a leader that dies without releasing loses the lease after its TTL', () => {
   const store = memoryStore();
   try {
