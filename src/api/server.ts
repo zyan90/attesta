@@ -101,6 +101,13 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
   };
   const n = (v: string | null) => (v === null ? undefined : Number(v));
   const s = (v: string | null) => (v === null ? undefined : v);
+  // the same range as the MCP search_offers tool; anything else is refused instead of silently listing nothing
+  const limit = (v: string | null) => {
+    if (v === null || v === '') return undefined;
+    const x = Number(v);
+    if (!Number.isInteger(x) || x < 1 || x > 100) throw bad('bad_limit', 'limit must be a whole number from 1 to 100');
+    return x;
+  };
 
   // ---------------------------------------------------------------- public
   // unauthenticated liveness for Railway's healthcheck: never include keys, wallet addresses or secrets
@@ -120,7 +127,7 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
   add('GET', '/v1/config', () => publicConfig(m.d.cfg));
   add('GET', '/v1/skus', () => ({ skus: m.skus() }));
   add('GET', '/v1/offers', ({ query: q }) => ({
-    offers: m.offers({ sku: s(q.get('sku')) as any, gpus: n(q.get('gpus')), region: s(q.get('region')), trust_class: s(q.get('trust_class')) as any, max_usd_per_hour: s(q.get('max_usd_per_hour')), limit: n(q.get('limit')) } as any),
+    offers: m.offers({ sku: s(q.get('sku')) as any, gpus: n(q.get('gpus')), region: s(q.get('region')), trust_class: s(q.get('trust_class')) as any, max_usd_per_hour: s(q.get('max_usd_per_hour')), limit: limit(q.get('limit')) } as any),
   }), { limited: true });
   add('POST', '/v1/quotes', ({ body }) => m.quoteView(m.createQuote(body)), { status: 201, limited: true });
   add('GET', '/v1/providers/:id', ({ params }) => m.getProvider(params.id!));
