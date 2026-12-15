@@ -18,7 +18,7 @@ import { isTerminal, transition } from '../domain/stateMachine.ts';
 import type {
   ApiKey, Credit, Interval, Job, JobState, Meter, Policy, Preview, PreviewAction, Provider, ProviderNode, Quote, Sku, StreamRef, TrustClass, Vote, Workload,
 } from '../domain/types.ts';
-import { verifyFundedStream, type BullAgreement, type BullClient, type BullStream } from '../settlement/bull.ts';
+import { verifyFundedStream, type BullClient, type BullStream } from '../settlement/bull.ts';
 import type { Executor } from '../settlement/executor.ts';
 import { asBullStream, type StreamIndex } from '../settlement/indexer.ts';
 import type { TxOutcome } from '../settlement/confirmer.ts';
@@ -38,10 +38,6 @@ const LOCK_WAIT_MS = 10_000;
 const canonicalChanges = (c: Partial<Policy>) => JSON.stringify(Object.fromEntries(Object.entries(c).sort(([a], [b]) => a.localeCompare(b))));
 /** Spend previews one wallet may create per hour (close previews are never limited: closing only stops spending). */
 export const PREVIEWS_PER_HOUR = 120;
-/** How often a provider's bond is read again from Bull while its listing is refreshed. */
-export const BOND_RECHECK_MS = 60 * 60_000;
-/** A bond Bull has not confirmed for this long (Bull unreachable) no longer keeps a provider listed. */
-export const BOND_UNCONFIRMED_MAX_MS = 24 * 60 * 60_000;
 /** A failover candidate was taken by someone else between listing and taking it: try the next one. */
 class NodeTaken extends Error {}
 
@@ -350,17 +346,6 @@ export class Market {
     const p = this.d.store.get<Provider>(C.providers, providerId);
     if (!p) throw notFound('provider');
     const a = await this.d.bull.getAgreement(agreementId);
-    const problems = this.bondProblems(p, a);
-    if (problems.length) throw bad('bond_invalid', problems.join('; '));
-    const used = this.d.store.list<Provider>(C.providers, (x) => x.id !== p.id && x.bond?.agreementId === agreementId);
-    if (used.length) throw conflict('bond_in_use', 'this bond already backs another provider');
-    const fp = this.updateProvider(p.id, (x) => (x.bond = { agreementId, amountUsdg: a.amount, verifiedAt: this.now, checkedAt: this.now }));
-    await this.refreshListing(fp);
-    return this.getProvider(p.id);
-  }
-
-  /** Why a Bull agreement cannot back this provider (empty when it can). Used on attach and on every re-check. */
-  bondProblems(p: Provider, a: BullAgreement): string[] {
     const problems: string[] = [];
     if (!sameAddr(a.payer, p.wallet)) problems.push('bond payer is not the provider wallet');
     if (!sameAddr(a.payee, this.d.cfg.treasuryAddress)) problems.push('bond payee is not the Attesta make-good treasury');
@@ -369,26 +354,12 @@ export class Market {
     if (['released', 'refunded', 'expired'].includes(a.status)) problems.push(`bond is ${a.status}`);
     if (a.expiresAt < this.nowS + 7 * 86400) problems.push('bond expires within 7 days');
     if (!a.conditions.some((c) => c.type === 'attest' && sameAddr(c.target, this.d.executor.address))) problems.push('bond arbiter is not the Attesta executor');
-    return problems;
-  }
-
-  /**
-   * Reads the provider's bond from Bull again when the last reading is older than BOND_RECHECK_MS.
-   * Returns the reading to record, or null when none was due or Bull could not be read (the last
-   * reading stands; refreshListing delists once it is older than BOND_UNCONFIRMED_MAX_MS).
-   */
-  private async recheckBond(p: Provider): Promise<{ agreementId: string; at: number; amountUsdg: string; problem: string | null } | null> {
-    const b = p.bond;
-    if (!b || this.now - (b.checkedAt ?? b.verifiedAt) < BOND_RECHECK_MS) return null;
-    try {
-      const a = await this.d.bull.getAgreement(b.agreementId);
-      const problems = this.bondProblems(p, a);
-      if (problems.length) this.log(`provider ${p.id} bond ${b.agreementId} no longer valid: ${problems.join('; ')}`);
-      return { agreementId: b.agreementId, at: this.now, amountUsdg: a.amount, problem: problems.length ? problems.join('; ') : null };
-    } catch (e) {
-      this.log(`bond re-check ${p.id} (${b.agreementId}) failed: ${errorText(e)}`);
-      return null;
-    }
+    if (problems.length) throw bad('bond_invalid', problems.join('; '));
+    const used = this.d.store.list<Provider>(C.providers, (x) => x.id !== p.id && x.bond?.agreementId === agreementId);
+    if (used.length) throw conflict('bond_in_use', 'this bond already backs another provider');
+    const fp = this.updateProvider(p.id, (x) => (x.bond = { agreementId, amountUsdg: a.amount, verifiedAt: this.now }));
+    await this.refreshListing(fp);
+    return this.getProvider(p.id);
   }
 
   async attestNode(caller: Caller, report: AttestationReport, signature: string) {
@@ -459,20 +430,10 @@ export class Market {
 
   async refreshListing(p: Provider) {
     const sanctioned = (await screenWallet(this.d.sanctions, p.wallet)) || (await screenWallet(this.d.sanctions, p.payoutWallet));
-    const bondCheck = await this.recheckBond(p);
     // re-read after the await: a heartbeat may have landed meanwhile
     this.updateProvider(p.id, (fp) => {
-      // record the reading only for the bond it was taken of (a new bond may have been attached meanwhile)
-      if (bondCheck && fp.bond?.agreementId === bondCheck.agreementId) {
-        fp.bond.checkedAt = bondCheck.at;
-        fp.bond.amountUsdg = bondCheck.amountUsdg;
-        if (bondCheck.problem) fp.bond.problem = bondCheck.problem;
-        else delete fp.bond.problem;
-      }
       const reasons: string[] = [];
       if (!fp.bond) reasons.push('no bond');
-      else if (fp.bond.problem) reasons.push(`bond no longer valid: ${fp.bond.problem}`);
-      else if (this.now - (fp.bond.checkedAt ?? fp.bond.verifiedAt) > BOND_UNCONFIRMED_MAX_MS) reasons.push('bond not confirmed with Bull in 24 h');
       else if (toRaw(fp.bond.amountUsdg) < toRaw(this.bondFloor(fp))) reasons.push('bond below floor');
       if (sanctioned) reasons.push('sanctions');
       if (fp.source === 'direct') {
