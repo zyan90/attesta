@@ -69,7 +69,7 @@ export function buildMcp(m: Market, caller: () => Caller, limit: () => void = ()
       }),
     ),
   );
-  tool('list_credits', 'Credits banked to your wallet (e.g. after a failed provision).', {}, () => run(() => m.credits(caller().key.wallet)));
+  tool('list_credits', 'Credits owed to your wallet for compute that was not delivered (a failed provision or interval). Attesta pays them back in USDG from its treasury; each shows open or paid with the payout transaction.', {}, () => run(() => m.credits(caller().key.wallet)));
   return server;
 }
 
