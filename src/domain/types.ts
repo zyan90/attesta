@@ -261,7 +261,10 @@ export interface Credit {
   reason: string;
   jobId: string;
   createdAt: number;
+  /** Legacy field, never set: credits are not applied to later jobs. */
   consumedBy?: string;
+  /** Paid back: the verified USDG transfer from the treasury (src/settlement/creditPayout.ts). */
+  paid?: { tx: string; at: number };
 }
 
 export interface ApiKey {

@@ -65,3 +65,19 @@ Every enabled GPU product. `available` is how many offers `GET /v1/offers?sku=<i
 ## GET /v1/offers
 
 Live offers, cheapest first. Query: `sku`, `gpus` (exact count; omit for any), `region`, `trust_class`, `max_usd_per_hour`, `limit` (1-100, default 20; anything else is `400 bad_limit`). Rate-limited.
+
+## GET /v1/credits
+
+Signed in. A credit is what you paid for compute that was not delivered: USDG that vested during a failed provision, or the provider's share of an interval that failed verification. Attesta pays credits back in USDG from its treasury to your wallet after review; they are not applied to later jobs.
+
+```json
+{
+  "wallet": "0x…",
+  "balance_usdg": "2",
+  "credits": [
+    { "id": "cr_…", "amount_usdg": "1.5", "reason": "interval 0 failed verification (…)", "job_id": "job_…", "at": "2026-12-15T02:00:00.000Z", "status": "paid", "paid_tx": "0x…", "paid_at": "2026-12-16T10:00:00.000Z", "consumed_by": null }
+  ]
+}
+```
+
+`balance_usdg` is what is still owed (open credits). A paid credit names the treasury transfer (`paid_tx`), which Attesta checks on chain before recording it. Operators record payouts with `npm run credits -- mark-paid --wallet 0x… --tx 0x…` (scripts/credits.ts).

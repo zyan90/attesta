@@ -18,6 +18,7 @@ import { isTerminal, transition } from '../domain/stateMachine.ts';
 import type {
   ApiKey, Credit, Interval, Job, JobState, Meter, Policy, Preview, PreviewAction, Provider, ProviderNode, Quote, Sku, StreamRef, TrustClass, Vote, Workload,
 } from '../domain/types.ts';
+import { isOpen } from '../settlement/creditPayout.ts';
 import { verifyFundedStream, type BullClient, type BullStream } from '../settlement/bull.ts';
 import type { Executor } from '../settlement/executor.ts';
 import { asBullStream, type StreamIndex } from '../settlement/indexer.ts';
@@ -1662,7 +1663,14 @@ export class Market {
 
   credits(wallet: string) {
     const list = this.d.store.list<Credit>(C.credits, (c) => sameAddr(c.wallet, wallet));
-    return { wallet: wallet.toLowerCase(), balance_usdg: fromRaw(sum(...list.filter((c) => !c.consumedBy).map((c) => toRaw(c.amountUsdg)))), credits: list.map((c) => ({ amount_usdg: c.amountUsdg, reason: c.reason, job_id: c.jobId, at: utcMs(c.createdAt), consumed_by: c.consumedBy ?? null })) };
+    // balance_usdg: what Attesta still owes this wallet. Credits are paid back in USDG from the treasury
+    // (src/settlement/creditPayout.ts), never applied to a later job.
+    const open = isOpen;
+    return {
+      wallet: wallet.toLowerCase(),
+      balance_usdg: fromRaw(sum(...list.filter(open).map((c) => toRaw(c.amountUsdg)))),
+      credits: list.map((c) => ({ id: c.id, amount_usdg: c.amountUsdg, reason: c.reason, job_id: c.jobId, at: utcMs(c.createdAt), status: open(c) ? 'open' : 'paid', paid_tx: c.paid?.tx ?? null, paid_at: utcMs(c.paid?.at), consumed_by: c.consumedBy ?? null })),
+    };
   }
 
   listJobs(caller: Caller) {
