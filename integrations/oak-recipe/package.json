@@ -1,0 +1,11 @@
+{
+  "name": "@attesta/oak-recipe",
+  "version": "0.1.0",
+  "description": "Oak recipes (oak-recipe/v1) for the Attesta verifier: read GPU rental verdicts and registry state from AttestaRegistry on Robinhood Chain.",
+  "oakProject": "attesta",
+  "license": "MIT",
+  "homepage": "https://www.attestagpu.xyz",
+  "repository": { "type": "git", "url": "git+https://github.com/zyan90/attesta.git", "directory": "integrations/oak-recipe" },
+  "keywords": ["oak", "oak-recipe", "attesta", "robinhood-chain", "gpu", "verification"],
+  "files": ["recipes/*.recipe.json", "README.md"]
+}

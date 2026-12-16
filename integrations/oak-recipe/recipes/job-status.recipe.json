@@ -1,0 +1,60 @@
+{
+  "schema": "oak-recipe/v1",
+  "project": "attesta",
+  "name": "job-status",
+  "description": "A rental on AttestaRegistry: marketplace id, node index, buyer, registration block, close time and status (0 none, 1 open, 2 closed, 3 finalized).",
+  "chainId": 4663,
+  "contract": "0xB2c9002fC057d5A7499b7402dB18DB44440b73C0",
+  "function": {
+    "type": "function",
+    "name": "jobMeta",
+    "stateMutability": "view",
+    "inputs": [
+      {
+        "name": "jobKey",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "marketId",
+        "type": "uint32",
+        "internalType": "uint32"
+      },
+      {
+        "name": "nodeIdx",
+        "type": "uint32",
+        "internalType": "uint32"
+      },
+      {
+        "name": "buyer",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "l2Block",
+        "type": "uint64",
+        "internalType": "uint64"
+      },
+      {
+        "name": "closedAt",
+        "type": "uint32",
+        "internalType": "uint32"
+      },
+      {
+        "name": "status",
+        "type": "uint8",
+        "internalType": "uint8"
+      }
+    ]
+  },
+  "inputs": [
+    {
+      "name": "jobKey",
+      "type": "bytes32",
+      "description": "Verifier job key (bytes32), from get_verdict on the Attesta MCP or the JobRegistered event"
+    }
+  ],
+  "kind": "read"
+}

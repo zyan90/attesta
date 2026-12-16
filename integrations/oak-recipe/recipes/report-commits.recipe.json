@@ -1,0 +1,45 @@
+{
+  "schema": "oak-recipe/v1",
+  "project": "attesta",
+  "name": "report-commits",
+  "description": "The provider's and buyer's usage-report commits for a rental (zero = not committed) and which have revealed (bit 0 provider, bit 1 buyer).",
+  "chainId": 4663,
+  "contract": "0xB2c9002fC057d5A7499b7402dB18DB44440b73C0",
+  "function": {
+    "type": "function",
+    "name": "commitsOf",
+    "stateMutability": "view",
+    "inputs": [
+      {
+        "name": "jobKey",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "provider",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      },
+      {
+        "name": "buyer",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      },
+      {
+        "name": "revealed",
+        "type": "uint8",
+        "internalType": "uint8"
+      }
+    ]
+  },
+  "inputs": [
+    {
+      "name": "jobKey",
+      "type": "bytes32",
+      "description": "Verifier job key (bytes32), from get_verdict on the Attesta MCP or the JobRegistered event"
+    }
+  ],
+  "kind": "read"
+}

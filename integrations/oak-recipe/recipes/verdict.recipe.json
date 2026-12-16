@@ -1,0 +1,82 @@
+{
+  "schema": "oak-recipe/v1",
+  "project": "attesta",
+  "name": "verdict",
+  "description": "A rental's finalized verdict on AttestaRegistry. state: 0 Match, 1 Insufficient Evidence, 2 Mismatch; field: the deciding field; results: 2 bits per field (0 match, 1 mismatch, 2 insufficient). Reverts with NotFinalized until the reveal window has passed and someone finalizes.",
+  "chainId": 4663,
+  "contract": "0xB2c9002fC057d5A7499b7402dB18DB44440b73C0",
+  "function": {
+    "type": "function",
+    "name": "verdictOf",
+    "stateMutability": "view",
+    "inputs": [
+      {
+        "name": "jobKey",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "tuple",
+        "internalType": "struct Verdict",
+        "components": [
+          {
+            "name": "state",
+            "type": "uint8",
+            "internalType": "uint8"
+          },
+          {
+            "name": "field",
+            "type": "uint8",
+            "internalType": "uint8"
+          },
+          {
+            "name": "results",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "independent",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "deviating",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "missing",
+            "type": "uint8",
+            "internalType": "uint8"
+          },
+          {
+            "name": "flags",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "policyVersion",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "finalizedAt",
+            "type": "uint32",
+            "internalType": "uint32"
+          }
+        ]
+      }
+    ]
+  },
+  "inputs": [
+    {
+      "name": "jobKey",
+      "type": "bytes32",
+      "description": "Verifier job key (bytes32), from get_verdict on the Attesta MCP or the JobRegistered event"
+    }
+  ],
+  "kind": "read"
+}

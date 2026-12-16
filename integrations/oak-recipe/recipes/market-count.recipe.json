@@ -1,0 +1,23 @@
+{
+  "schema": "oak-recipe/v1",
+  "project": "attesta",
+  "name": "market-count",
+  "description": "How many marketplaces are registered on AttestaRegistry.",
+  "chainId": 4663,
+  "contract": "0xB2c9002fC057d5A7499b7402dB18DB44440b73C0",
+  "function": {
+    "type": "function",
+    "name": "marketCount",
+    "stateMutability": "view",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint32",
+        "internalType": "uint32"
+      }
+    ]
+  },
+  "inputs": [],
+  "kind": "read"
+}

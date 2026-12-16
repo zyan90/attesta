@@ -1,0 +1,55 @@
+{
+  "schema": "oak-recipe/v1",
+  "project": "attesta",
+  "name": "job-key",
+  "description": "The verifier job key for a marketplace id, the marketplace job id (bytes32) and a segment number.",
+  "chainId": 4663,
+  "contract": "0xB2c9002fC057d5A7499b7402dB18DB44440b73C0",
+  "function": {
+    "type": "function",
+    "name": "jobKeyOf",
+    "stateMutability": "pure",
+    "inputs": [
+      {
+        "name": "marketId",
+        "type": "uint32",
+        "internalType": "uint32"
+      },
+      {
+        "name": "jobId",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      },
+      {
+        "name": "segment",
+        "type": "uint8",
+        "internalType": "uint8"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ]
+  },
+  "inputs": [
+    {
+      "name": "marketId",
+      "type": "uint32",
+      "description": "Marketplace id on AttestaRegistry"
+    },
+    {
+      "name": "jobId",
+      "type": "bytes32",
+      "description": "Marketplace job id as bytes32"
+    },
+    {
+      "name": "segment",
+      "type": "uint8",
+      "description": "Segment number, 0 for the first"
+    }
+  ],
+  "kind": "read"
+}
