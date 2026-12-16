@@ -1,0 +1,31 @@
+{
+  "name": "@attesta/plugin-elizaos",
+  "version": "0.1.0",
+  "description": "elizaOS plugin for Attesta: read onchain GPU verdicts from AttestaRegistry on Robinhood Chain, quote and rent verified H100/H200 time paid in USDG.",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
+  "files": ["dist", "images", "README.md"],
+  "license": "MIT",
+  "author": "zyan",
+  "homepage": "https://www.attestagpu.xyz",
+  "repository": "github:zyan90/attesta",
+  "keywords": ["elizaos-plugin", "eliza-plugin", "plugin", "elizaos", "attesta", "gpu", "verification", "robinhood-chain"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test src/index.test.ts"
+  },
+  "peerDependencies": { "@elizaos/core": ">=1.0.0" },
+  "devDependencies": { "@elizaos/core": "2.0.5", "@types/node": "^22.0.0", "typescript": "^5.9.0" },
+  "agentConfig": {
+    "pluginType": "elizaos:plugin:1.0.0",
+    "actions": ["ATTESTA_GET_VERDICT", "ATTESTA_LIST_VERDICTS", "ATTESTA_QUOTE", "ATTESTA_RENT"],
+    "pluginParameters": {
+      "ATTESTA_API_KEY": { "type": "string", "description": "Attesta API key (atk_...) from a wallet sign-in. Needed only for ATTESTA_RENT.", "required": false, "sensitive": true },
+      "ATTESTA_API_URL": { "type": "string", "description": "Attesta API base URL (default https://api.attestagpu.xyz).", "required": false }
+    }
+  },
+  "engines": { "node": ">=20" }
+}

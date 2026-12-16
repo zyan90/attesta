@@ -1,0 +1,82 @@
+{
+  "schema": "oak-recipe/v1",
+  "project": "attesta",
+  "name": "node",
+  "description": "A GPU node registered on AttestaRegistry: its record (agent, GPU set hash, model, count) and GPU product id.",
+  "chainId": 4663,
+  "contract": "0xB2c9002fC057d5A7499b7402dB18DB44440b73C0",
+  "function": {
+    "type": "function",
+    "name": "nodeOf",
+    "stateMutability": "view",
+    "inputs": [
+      {
+        "name": "nodeIdx",
+        "type": "uint32",
+        "internalType": "uint32"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "n",
+        "type": "tuple",
+        "internalType": "struct NodeRecord",
+        "components": [
+          {
+            "name": "agent",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "marketId",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "uuidSetHash",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          },
+          {
+            "name": "modelHash",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          },
+          {
+            "name": "gpuCount",
+            "type": "uint8",
+            "internalType": "uint8"
+          },
+          {
+            "name": "vramMib",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "priceMicroPerHour",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "nonce",
+            "type": "uint32",
+            "internalType": "uint32"
+          }
+        ]
+      },
+      {
+        "name": "skuId",
+        "type": "uint16",
+        "internalType": "uint16"
+      }
+    ]
+  },
+  "inputs": [
+    {
+      "name": "nodeIdx",
+      "type": "uint32",
+      "description": "Node index (0, 1, ...)"
+    }
+  ],
+  "kind": "read"
+}

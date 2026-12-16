@@ -1,0 +1,120 @@
+{
+  "schema": "oak-recipe/v1",
+  "project": "attesta",
+  "name": "policy",
+  "description": "The verification policy in force: version, commit and reveal windows, and the tolerance for every compared field.",
+  "chainId": 4663,
+  "contract": "0xB2c9002fC057d5A7499b7402dB18DB44440b73C0",
+  "function": {
+    "type": "function",
+    "name": "policy",
+    "stateMutability": "view",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "tuple",
+        "internalType": "struct Policy",
+        "components": [
+          {
+            "name": "version",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "commitWindowS",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "revealWindowS",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "billedAbsS",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "billedRelBps",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "priceAbsMicro",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "priceRelBps",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "uptimeMinBps",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "uptimeAgreeBps",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "vramMinBps",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "vramAgreeBps",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "tflopsAgreeBps",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "startS",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "coverageMinBps",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "voiceUptimeBps",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "canaryRateBps",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "t1Min",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "t2Min",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "maxOpenJobsPerMarket",
+            "type": "uint16",
+            "internalType": "uint16"
+          }
+        ]
+      }
+    ]
+  },
+  "inputs": [],
+  "kind": "read"
+}

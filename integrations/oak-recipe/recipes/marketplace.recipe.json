@@ -1,0 +1,55 @@
+{
+  "schema": "oak-recipe/v1",
+  "project": "attesta",
+  "name": "marketplace",
+  "description": "A marketplace registered on AttestaRegistry: its key, depositor, open jobs, quiet-since time and whether it is active.",
+  "chainId": 4663,
+  "contract": "0xB2c9002fC057d5A7499b7402dB18DB44440b73C0",
+  "function": {
+    "type": "function",
+    "name": "marketInfo",
+    "stateMutability": "view",
+    "inputs": [
+      {
+        "name": "marketId",
+        "type": "uint32",
+        "internalType": "uint32"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "key",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "depositor",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "openJobs",
+        "type": "uint32",
+        "internalType": "uint32"
+      },
+      {
+        "name": "quietSince",
+        "type": "uint32",
+        "internalType": "uint32"
+      },
+      {
+        "name": "active",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ]
+  },
+  "inputs": [
+    {
+      "name": "marketId",
+      "type": "uint32",
+      "description": "Marketplace id (1, 2, ...)"
+    }
+  ],
+  "kind": "read"
+}

@@ -1,0 +1,22 @@
+# Publishes server.json (the remote MCP server at https://api.attestagpu.xyz/mcp) to the official MCP
+# Registry as io.github.zyan90/attesta. Run by hand after changing server.json; bump its version first,
+# since the registry refuses a version it already has. GitHub's OIDC token proves the io.github.zyan90
+# namespace, so no secret is needed.
+name: mcp-registry
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: install mcp-publisher v1.8.33
+        run: |
+          curl -fsSL https://github.com/modelcontextprotocol/registry/releases/download/v1.8.33/mcp-publisher_linux_amd64.tar.gz | tar xz mcp-publisher
+          ./mcp-publisher --help >/dev/null
+      - run: ./mcp-publisher validate
+      - run: ./mcp-publisher login github-oidc
+      - run: ./mcp-publisher publish

@@ -25,7 +25,9 @@
     "testnet:fund-wallet": "node scripts/testnet/fund-wallet.ts",
     "provider-agent": "node daemons/provider-agent.ts",
     "test": "node --test --test-concurrency=1 \"test/**/*.test.ts\"",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "erc8004:register": "node scripts/erc8004-register.ts",
+    "oak:recipes": "node scripts/oak-recipes.ts"
   },
   "dependencies": {
     "@attesta/client": "file:vendor/attesta-verifier/attesta-client-0.0.0.tgz",
@@ -41,6 +43,7 @@
   "devDependencies": {
     "@types/node": "24.0.0",
     "@types/pg": "8.11.10",
+    "ajv": "8.20.0",
     "solc": "0.8.38",
     "typescript": "5.8.3"
   },

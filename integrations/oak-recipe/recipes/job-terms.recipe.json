@@ -1,0 +1,70 @@
+{
+  "schema": "oak-recipe/v1",
+  "project": "attesta",
+  "name": "job-terms",
+  "description": "The terms a rental was registered with: policy version, latest end, GPU product id, GPU count, listed price (micro-USD per hour), validated flag, nominal VRAM and the throughput floor.",
+  "chainId": 4663,
+  "contract": "0xB2c9002fC057d5A7499b7402dB18DB44440b73C0",
+  "function": {
+    "type": "function",
+    "name": "jobTerms",
+    "stateMutability": "view",
+    "inputs": [
+      {
+        "name": "jobKey",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "policyVersion_",
+        "type": "uint16",
+        "internalType": "uint16"
+      },
+      {
+        "name": "maxEnd",
+        "type": "uint32",
+        "internalType": "uint32"
+      },
+      {
+        "name": "skuId",
+        "type": "uint16",
+        "internalType": "uint16"
+      },
+      {
+        "name": "gpuCount",
+        "type": "uint8",
+        "internalType": "uint8"
+      },
+      {
+        "name": "listedPriceMicroPerHour",
+        "type": "uint64",
+        "internalType": "uint64"
+      },
+      {
+        "name": "validated",
+        "type": "bool",
+        "internalType": "bool"
+      },
+      {
+        "name": "nominalVramMib",
+        "type": "uint32",
+        "internalType": "uint32"
+      },
+      {
+        "name": "floorTflopsMilli",
+        "type": "uint32",
+        "internalType": "uint32"
+      }
+    ]
+  },
+  "inputs": [
+    {
+      "name": "jobKey",
+      "type": "bytes32",
+      "description": "Verifier job key (bytes32), from get_verdict on the Attesta MCP or the JobRegistered event"
+    }
+  ],
+  "kind": "read"
+}
