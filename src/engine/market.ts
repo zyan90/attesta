@@ -30,6 +30,7 @@ import { PANEL_DISCLOSURE, type VerifierPanel } from '../trust/panel.ts';
 import type { LiveEvidence } from '../trust/verdict.ts';
 import { geoBlocked as geoDecision, screenWallet, type SanctionsSource } from '../trust/screening.ts';
 import { verifyText } from '../trust/signing.ts';
+import { describe as describePrice, FLOPX_GPU, judge, perGpuHour, priceKey, rebase, type FlopxIndex, type PriceCheck, type PriceCheckMode } from '../priceIndex/flopx.ts';
 
 const C = { jobs: 'jobs', quotes: 'quotes', previews: 'previews', providers: 'providers', policies: 'policies', keys: 'api_keys', challenges: 'challenges', credits: 'credits', receipts: 'receipts', mutations: 'mutations', meterNonces: 'meter_nonces', usedStreams: 'used_streams' };
 const METER_GRACE_S = 90;
@@ -57,6 +58,8 @@ export interface Deps {
   onAlert?: (a: Alert) => void;
   /** Metrics, structured logs and Sentry (no-op recorder when not wired). */
   obs?: Observability;
+  /** FLOPX GPU price index (src/priceIndex); without it every price check is skipped */
+  priceIndex?: FlopxIndex;
 }
 
 export interface Alert {
@@ -194,7 +197,9 @@ export class Market {
 
   // ------------------------------------------------------------------ policy
   getPolicy(wallet: string): Policy {
-    return this.d.store.get<Policy>(C.policies, wallet.toLowerCase()) ?? defaultPolicy(wallet);
+    const p = this.d.store.get<Policy>(C.policies, wallet.toLowerCase()) ?? defaultPolicy(wallet);
+    // policies stored before the price check existed get its defaults
+    return { ...p, priceCheck: p.priceCheck ?? 'flag', priceTolerancePct: p.priceTolerancePct ?? this.d.cfg.flopx.defaultTolerancePct };
   }
 
   /**
@@ -247,6 +252,17 @@ export class Market {
       const v = input.allowSkus;
       if (!Array.isArray(v) || !v.every((t) => (LOCKED.skus as readonly string[]).includes(t))) throw bad('bad_policy', 'allowSkus has an unknown SKU');
       next.allowSkus = v as Sku[];
+    }
+    // the FLOPX price check settings (snake_case accepted too, as documented)
+    const mode = input.priceCheck ?? input.price_check;
+    if (mode !== undefined) {
+      if (mode !== 'off' && mode !== 'flag' && mode !== 'block') throw bad('bad_policy', 'price_check must be off, flag or block');
+      next.priceCheck = mode;
+    }
+    const tol = input.priceTolerancePct ?? input.price_tolerance_pct;
+    if (tol !== undefined) {
+      if (typeof tol !== 'number' || !(tol >= 0 && tol <= 100)) throw bad('bad_policy', 'price_tolerance_pct must be a number 0-100');
+      next.priceTolerancePct = tol;
     }
     return next;
   }
@@ -549,8 +565,69 @@ export class Market {
   }
 
   // ------------------------------------------------------------------ quotes and previews
-  createQuote(req: { sku: Sku; gpus: number; trust_class: TrustClass; hours?: number; cap_usdg?: string; region?: string; offer_id?: string }): Quote {
-    return this.d.store.put(C.quotes, this.buildQuote(req));
+  /** Prices and stores a quote with its FLOPX price check (information on the quote: block applies from the preview on). */
+  async createQuote(req: { sku: Sku; gpus: number; trust_class: TrustClass; hours?: number; cap_usdg?: string; region?: string; offer_id?: string }): Promise<Quote> {
+    const q = this.buildQuote(req);
+    q.priceCheck = await this.priceCheck(q.sku, perGpuHour(q.netPerHourUsdg, q.feePerHourUsdg, q.gpus), 'flag', this.d.cfg.flopx.defaultTolerancePct);
+    return this.d.store.put(C.quotes, q);
+  }
+
+  // ------------------------------------------------------------------ FLOPX price index
+  /** One price check for a SKU at a price per GPU-hour (USDG, Attesta fee included). Never throws. */
+  async priceCheck(sku: Sku, perGpuHourUsdg: string, mode: PriceCheckMode, tolerancePct: number): Promise<PriceCheck> {
+    const gpu = FLOPX_GPU[sku] ?? null;
+    const base = { gpu, quoted: perGpuHourUsdg, tolerancePct, mode, now: this.now };
+    const pi = this.d.priceIndex;
+    if (mode === 'off') return judge({ ...base, fetched: null, skippedReason: 'the price check is off in this policy' });
+    if (!pi?.enabled) return judge({ ...base, fetched: null, skippedReason: 'the FLOPX price check is off on this server' });
+    if (!gpu) return judge({ ...base, fetched: null });
+    try {
+      const { fetched, oracle } = await pi.read(gpu, priceKey(perGpuHourUsdg));
+      return judge({ ...base, fetched, oracle });
+    } catch (e) {
+      return judge({ ...base, fetched: { ok: false, reason: errorText(e) } });
+    }
+  }
+
+  /** The wallet's price check settings (policy), or the defaults for an anonymous caller. */
+  priceSettings(wallet?: string): { mode: PriceCheckMode; tolerancePct: number } {
+    const p = wallet ? this.getPolicy(wallet) : undefined;
+    return { mode: p?.priceCheck ?? 'flag', tolerancePct: p?.priceTolerancePct ?? this.d.cfg.flopx.defaultTolerancePct };
+  }
+
+  /** block mode refuses above the index and, strictly, without a reading. */
+  private priceDenial(c: PriceCheck): string | null {
+    if (c.mode !== 'block') return null;
+    if (c.status === 'above_index') return `price_above_index: ${describePrice(c)}`;
+    if (c.status === 'unavailable') return `price_check_unavailable: ${describePrice(c)}`;
+    return null;
+  }
+
+  /** GET /v1/offers and search_offers: each offer with a price check, one FLOPX reading per GPU (cached 60 s). */
+  async offersWithPriceCheck(q: Parameters<Market['offers']>[0] = {}) {
+    const list = this.offers(q);
+    const tol = this.d.cfg.flopx.defaultTolerancePct;
+    const bySku = new Map<Sku, PriceCheck>();
+    // offers are sorted by price: read the index at each GPU's cheapest offer, the others are compared to that index
+    await Promise.all([...new Set(list.map((o) => o.sku))].map(async (sku) => bySku.set(sku, await this.priceCheck(sku, list.find((o) => o.sku === sku)!.price_usdg_per_gpu_hour, 'flag', tol))));
+    return list.map((o) => ({ ...o, price_check: rebase(bySku.get(o.sku)!, o.price_usdg_per_gpu_hour) }));
+  }
+
+  /** MCP price_check: a SKU at a given price, or a listed offer at its price. */
+  async priceCheckFor(input: { sku: Sku; price_per_gpu_hour?: string | number; offer_id?: string }, wallet?: string): Promise<PriceCheck> {
+    if (!LOCKED.skus.includes(input.sku)) throw bad('bad_sku', `sku must be ${skuList('or')}`);
+    let price: string;
+    if (input.offer_id) {
+      const o = this.offers({ sku: input.sku, limit: Infinity }).find((x) => x.id === input.offer_id);
+      if (!o) throw notFound('offer');
+      price = o.price_usdg_per_gpu_hour;
+    } else {
+      const v = input.price_per_gpu_hour;
+      if (v === undefined || !(Number(v) > 0)) throw bad('bad_price', 'give price_per_gpu_hour (USDG per GPU-hour) or offer_id');
+      price = String(v);
+    }
+    const st = this.priceSettings(wallet);
+    return this.priceCheck(input.sku, price, st.mode === 'off' ? 'flag' : st.mode, st.tolerancePct);
   }
 
   /** Validates a quote request and prices it without storing anything (x402 checks a request this way before payment). */
@@ -606,6 +683,8 @@ export class Market {
       planned_intervals: q.plannedIntervals,
       line_items: q.lineItems,
       max_exposure_usdg: q.maxExposureUsdg,
+      /** FLOPX price check of the price per GPU-hour (fee included); information here, block applies from the preview on */
+      price_check: q.priceCheck ?? null,
       notes: [
         'Bull protocol fee (0.5%, min $0.05, max $250 per stream) is paid by you in ETH on Robinhood Chain on top of the USDG amount, plus gas.',
         `You fund one ${q.intervalSeconds / 60}-minute provider stream at a time; exposure never exceeds max_exposure_usdg.`,
@@ -678,6 +757,7 @@ export class Market {
     let maxExposure: Raw = 0n;
     let summary = '';
     let context: unknown;
+    let priceCheck: PriceCheck | undefined;
 
     if (req.action === 'reserve' || req.action === 'launch') {
       if (!req.quote_id) throw bad('quote_required', 'quote_id is required');
@@ -690,6 +770,11 @@ export class Market {
       const payeeSanctioned = !payout || (await screenWallet(this.d.sanctions, payout, this.d.cfg.sanctionsFailClosed));
       const grossPerHour = toRaw(q.netPerHourUsdg) + toRaw(q.feePerHourUsdg);
       denials = evaluate({ policy, action: req.action, sku: q.sku, trustClass: q.trustClass, hours: (q.plannedIntervals * q.intervalSeconds) / 3600, amount: toRaw(q.lineItems.totalUsdg), grossPerHour, jobAuthorizedSoFar: 0n, sessionSpent: spent.session, dailySpent: spent.daily, mutationsLastHour: spent.mutations, minJob: toRaw(this.d.cfg.minJobUsdg), sanctioned: sanctioned || payeeSanctioned, geoBlocked });
+      // FLOPX price check with this wallet's settings: block refuses here, before anything is reserved or funded
+      const ps = this.priceSettings(caller.key.wallet);
+      priceCheck = await this.priceCheck(q.sku, perGpuHour(q.netPerHourUsdg, q.feePerHourUsdg, q.gpus), ps.mode, ps.tolerancePct);
+      const priceDenied = this.priceDenial(priceCheck);
+      if (priceDenied) denials.push(priceDenied);
       summary = `${req.action === 'launch' ? 'Launch' : 'Reserve'} ${q.gpus}x ${q.sku} (${q.trustClass}) for ${q.plannedIntervals} x ${q.intervalSeconds / 60} min: up to ${q.lineItems.totalUsdg} USDG (provider ${q.lineItems.providerNetUsdg} + Attesta fee ${q.lineItems.attestaFeeUsdg}), plus about $${q.lineItems.bullFeeEstimateUsd} Bull fees in ETH. At most ${q.maxExposureUsdg} USDG is at risk at any time.`;
       context = { action: req.action, quote: q };
     } else {
@@ -725,6 +810,7 @@ export class Market {
       lineItems,
       maxExposureUsdg: fromRaw(maxExposure),
       summary,
+      ...(priceCheck ? { priceCheck } : {}),
       createdAt: this.now,
       expiresAt: Math.min(this.now + this.d.cfg.previewTtlSeconds * 1000, req.quote_id ? this.quoteValidUntil(this.getQuote(req.quote_id), caller.key.wallet) : Infinity),
     };
@@ -844,6 +930,12 @@ export class Market {
   private async launchLocked(caller: Caller, req: { preview_id?: string; workload?: Workload }, q: Quote) {
     const quoteId = q.id;
     const preview = this.checkPreview(caller, req.preview_id, 'launch', { quoteId });
+    // FLOPX price check again right before funding, with the policy as it is now. It runs before the node is
+    // taken or any Bull stream is prepared, so a block leaves nothing half done.
+    const ps = this.priceSettings(caller.key.wallet);
+    const preFunding = await this.priceCheck(q.sku, perGpuHour(q.netPerHourUsdg, q.feePerHourUsdg, q.gpus), ps.mode, ps.tolerancePct);
+    const priceDenied = this.priceDenial(preFunding);
+    if (priceDenied) throw forbidden(priceDenied.split(':')[0]!, describePrice(preFunding), { price_check: preFunding });
     const jobId = newId('job');
     // check and take the node on the row-locked copy: no other instance can take it in between
     const p = this.d.store.update<Provider>(C.providers, q.providerId, (fp) => {
@@ -881,6 +973,7 @@ export class Market {
       policyHash: preview.policyHash,
       previewIds: [preview.id],
       quoteId: q.id,
+      priceChecks: { quote: q.priceCheck ?? null, pre_funding: preFunding },
       workload: req.workload ?? {},
       streams: [],
       intervals: [],
@@ -1643,6 +1736,7 @@ export class Market {
       panel: { size: LOCKED.panel.size, threshold: LOCKED.panel.threshold, seats: this.d.panel.seats.map((s) => ({ address: s.address, seat: s.seat })), executor: this.d.executor.address, disclosure: PANEL_DISCLOSURE },
       policy_hash: job.policyHash,
       preview_ids: job.previewIds,
+      ...(job.priceChecks ? { price_check: job.priceChecks } : {}),
       failovers: job.failovers.map((f) => ({ ...f, at: utcMs(f.at) })),
       close_reason: job.closeReason ?? null,
       history: job.history.map((h) => ({ ...h, at: utcMs(h.at) })),
@@ -1741,6 +1835,8 @@ export class Market {
       funded_until: billing ? utcS(cur.end) : null,
       planned_until: billing ? utcS(cur.end! + plannedLeft * job.intervalSeconds) : null,
       policy_hash: job.policyHash,
+      /** FLOPX price checks (information, and a block before funding if the policy says so; never part of a verdict) */
+      price_check: job.priceChecks ?? null,
       streams: job.streams.map((s) => {
         const st = s.streamId ? live.get(s.streamId) : undefined;
         // vested = already paid to the payee; unvested = still the buyer's (recoverable by cancelling). null until funded

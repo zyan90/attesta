@@ -41,6 +41,14 @@ export function buildMcp(m: Market, caller: () => Caller, limit: () => void = ()
   // still validated at runtime by the zod shapes below.
   // Every tool carries a title and MCP annotations: read-only tools say so; tools that change state say
   // whether they can undo or remove something (destructiveHint) and whether a repeat call changes nothing more.
+  /** The signed-in wallet when the request carries an API key, else undefined (free tools work without one). */
+  const optionalWallet = () => {
+    try {
+      return caller().key.wallet;
+    } catch {
+      return undefined;
+    }
+  };
   type Hints = { title: string; readOnly?: boolean; destructive?: boolean; idempotent?: boolean; openWorld?: boolean };
   const tool = (name: string, h: Hints, desc: string, shape: Record<string, unknown>, cb: (a: any) => unknown) =>
     (server as any).registerTool(
@@ -74,8 +82,9 @@ export function buildMcp(m: Market, caller: () => Caller, limit: () => void = ()
 
   // rentals
   tool('list_skus', { title: 'List GPU products', readOnly: true }, `List the GPU products sold on Attesta (${skuList()}).`, {}, () => run(() => m.skus()));
-  limitedTool('search_offers', { title: 'Search GPU offers', readOnly: true, openWorld: true }, 'Search available, attested GPU offers. Prices are USDG per GPU-hour.', { sku: sku.optional(), gpus: z.number().int().min(1).max(8).optional(), region: z.string().optional(), trust_class: trustClass.optional(), max_usd_per_hour: z.string().optional(), limit: z.number().int().min(1).max(100).optional() }, (a: any) => run(() => m.offers(a as any)));
-  limitedTool('create_quote', { title: 'Create a quote' }, 'Bind a 60-second quote. Give exactly one of hours or cap_usdg.', { sku, gpus: z.number().int().min(1).max(8), trust_class: trustClass, hours: z.number().positive().optional(), cap_usdg: z.string().optional(), region: z.string().optional(), offer_id: z.string().optional() }, (a: any) => run(() => m.quoteView(m.createQuote(a as any))));
+  limitedTool('search_offers', { title: 'Search GPU offers', readOnly: true, openWorld: true }, 'Search available, attested GPU offers. Prices are USDG per GPU-hour.', { sku: sku.optional(), gpus: z.number().int().min(1).max(8).optional(), region: z.string().optional(), trust_class: trustClass.optional(), max_usd_per_hour: z.string().optional(), limit: z.number().int().min(1).max(100).optional() }, (a: any) => run(() => m.offersWithPriceCheck(a as any)));
+  limitedTool('create_quote', { title: 'Create a quote' }, 'Bind a 60-second quote. Give exactly one of hours or cap_usdg.', { sku, gpus: z.number().int().min(1).max(8), trust_class: trustClass, hours: z.number().positive().optional(), cap_usdg: z.string().optional(), region: z.string().optional(), offer_id: z.string().optional() }, (a: any) => run(async () => m.quoteView(await m.createQuote(a as any))));
+  limitedTool('price_check', { title: 'Check a price against the FLOPX index', readOnly: true, openWorld: true }, 'Compare a GPU price with the FLOPX GPU price index: give sku and price_per_gpu_hour (USDG, Attesta fee included), or an offer_id to check that offer. status is fair, above_index (more than tolerance_pct above the index), unavailable or skipped; flopx_verdict is the FLOPX ranking among listed offers, for information. Never part of a verifier verdict. No key needed.', { sku, price_per_gpu_hour: z.union([z.number().positive(), z.string()]).optional(), offer_id: z.string().optional() }, (a: any) => run(() => m.priceCheckFor(a, optionalWallet())));
   tool('preview_spend', { title: 'Preview a spend' }, 'Show exact USDG cost, fees, and remaining caps before any reservation or payment. Must be called and confirmed before reserve_job, launch_job, extend_job, or close_job.', { action: z.enum(['reserve', 'launch', 'extend', 'close']), quote_id: z.string().optional(), job_id: z.string().optional(), extra_hours: z.number().min(0).optional() }, (a: any) => run(async () => previewView(await m.preview(caller(), a as any))));
   tool('reserve_job', { title: 'Reserve GPUs', openWorld: true }, 'Hold the quoted GPUs for 5 minutes. Requires a confirmed reserve preview.', { preview_id: z.string(), quote_id: z.string(), confirm }, (a: any) => run(() => m.reserve(caller(), a.preview_id, a.quote_id)));
   tool('launch_job', { title: 'Rent GPUs (launch a job)', openWorld: true }, 'Launch a job. Returns unsigned Bull transactions (fee stream + first interval) for your wallet to sign and send. Requires a confirmed launch preview.', { preview_id: z.string(), quote_id: z.string(), image: z.string().optional(), command: z.string().optional(), confirm }, (a: any) => run(() => m.launch(caller(), { preview_id: a.preview_id, quote_id: a.quote_id, workload: { ...(a.image ? { image: a.image } : {}), ...(a.command ? { command: a.command } : {}) } })));
@@ -86,7 +95,7 @@ export function buildMcp(m: Market, caller: () => Caller, limit: () => void = ()
   tool('extend_job', { title: 'Extend a job', openWorld: true }, 'Add hours to a running job under the same caps. Requires a confirmed extend preview.', { preview_id: z.string(), job_id: z.string(), extra_hours: z.number().positive(), confirm }, (a: any) => run(() => m.extend(caller(), a.job_id, a.preview_id, a.extra_hours)));
   tool('get_receipt', { title: 'Get a job receipt', readOnly: true }, 'Public receipt: Bull streams, attestation, signed meters, and every panel vote.', { job_id: z.string() }, (a: any) => run(() => m.receipt(a.job_id)));
   tool('get_policy', { title: 'Get your spend policy', readOnly: true }, 'Your spend policy.', {}, () => run(() => m.getPolicy(caller().key.wallet)));
-  tool('set_policy', { title: 'Tighten your spend policy', destructive: true, idempotent: true }, 'Tighten your spend policy (loosening needs a human wallet sign-in over REST).', { hourly_cap_usdg: z.string().optional(), session_cap_usdg: z.string().optional(), daily_cap_usdg: z.string().optional(), max_hours_per_job: z.number().positive().optional(), allow_trust_classes: z.array(trustClass).optional() }, (a: any) =>
+  tool('set_policy', { title: 'Tighten your spend policy', destructive: true, idempotent: true }, 'Tighten your spend policy (loosening needs a human wallet sign-in over REST). price_check: off | flag | block (block refuses a launch priced more than price_tolerance_pct above the FLOPX index, or with no index reading); moving towards block or lowering the tolerance is tightening.', { hourly_cap_usdg: z.string().optional(), session_cap_usdg: z.string().optional(), daily_cap_usdg: z.string().optional(), max_hours_per_job: z.number().positive().optional(), allow_trust_classes: z.array(trustClass).optional(), price_check: z.enum(['off', 'flag', 'block']).optional(), price_tolerance_pct: z.number().min(0).max(100).optional() }, (a: any) =>
     run(() =>
       m.setPolicy(caller(), {
         ...(a.hourly_cap_usdg ? { hourlyCapUsdg: a.hourly_cap_usdg } : {}),
@@ -94,6 +103,8 @@ export function buildMcp(m: Market, caller: () => Caller, limit: () => void = ()
         ...(a.daily_cap_usdg ? { dailyCapUsdg: a.daily_cap_usdg } : {}),
         ...(a.max_hours_per_job ? { maxHoursPerJob: a.max_hours_per_job } : {}),
         ...(a.allow_trust_classes ? { allowTrustClasses: a.allow_trust_classes } : {}),
+        ...(a.price_check ? { priceCheck: a.price_check } : {}),
+        ...(a.price_tolerance_pct !== undefined ? { priceTolerancePct: a.price_tolerance_pct } : {}),
       }),
     ),
   );

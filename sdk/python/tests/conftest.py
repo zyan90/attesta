@@ -30,6 +30,7 @@ def server():
         "DB_PATH": os.path.join(tmp, "t.db"),
         "BULL_MODE": "fake",
         "X402_MODE": "fake",
+        "FLOPX_MODE": "off",  # tests never call the real FLOPX price index
         "INTERVAL_SECONDS": "30",
         "MIN_JOB_USDG": "0.01",
         "PUBLIC_BASE_URL": f"http://127.0.0.1:{port}",

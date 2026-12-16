@@ -24,7 +24,7 @@
     "testnet:deploy-usdg": "node scripts/testnet/deploy-test-usdg.ts",
     "testnet:fund-wallet": "node scripts/testnet/fund-wallet.ts",
     "provider-agent": "node daemons/provider-agent.ts",
-    "test": "node --test --test-concurrency=1 \"test/**/*.test.ts\"",
+    "test": "node --import ./test/env.ts --test --test-concurrency=1 \"test/**/*.test.ts\"",
     "typecheck": "tsc --noEmit",
     "erc8004:register": "node scripts/erc8004-register.ts",
     "oak:recipes": "node scripts/oak-recipes.ts"

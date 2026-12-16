@@ -230,6 +230,20 @@ export interface Config {
   kmsEndpoint: string;
   /** ALLOW_ENV_SIGNER: an in-process key signer in http modes, on testnet only. */
   allowEnvSigner: boolean;
+  /**
+   * FLOPX GPU price index (src/priceIndex): a price check on every quote and before escrow funding.
+   * Informational unless a buyer's policy says block. Never changes a verifier verdict.
+   */
+  flopx: {
+    mode: 'off' | 'on';
+    baseUrl: string;
+    apiKey: string;
+    timeoutMs: number;
+    /** price_tolerance_pct for a wallet that has not set one */
+    defaultTolerancePct: number;
+    /** also read FlopxOracle.getPrice on Robinhood Chain (read-only cross-check) */
+    oracleCheck: boolean;
+  };
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -343,6 +357,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     awsSessionToken: str(env.AWS_SESSION_TOKEN, ''),
     kmsEndpoint: str(env.KMS_ENDPOINT, ''),
     allowEnvSigner: bool(env.ALLOW_ENV_SIGNER, false),
+    flopx: {
+      mode: mode('FLOPX_MODE', env.FLOPX_MODE, ['off', 'on'], 'on'),
+      baseUrl: str(env.FLOPX_BASE_URL, 'https://flopx.xyz').replace(/\/+$/, ''),
+      apiKey: str(env.FLOPX_API_KEY, ''),
+      timeoutMs: num(env.FLOPX_TIMEOUT_MS, 1500),
+      defaultTolerancePct: num(env.FLOPX_DEFAULT_TOLERANCE_PCT, 10),
+      oracleCheck: bool(env.FLOPX_ORACLE_CHECK, true),
+    },
   };
   return validate(cfg);
 }
@@ -371,6 +393,9 @@ function validate(cfg: Config): Config {
     if (!/^\d+(\.\d{1,6})?$/.test(v)) fail(`${k} must be a USDG amount, got "${v}"`);
   }
   if (cfg.heartbeatTimeoutSeconds < 5) fail('HEARTBEAT_TIMEOUT_SECONDS must be >= 5');
+  if (!/^https?:\/\/\S+$/.test(cfg.flopx.baseUrl)) fail('FLOPX_BASE_URL must be an http(s) URL');
+  if (!(Number.isInteger(cfg.flopx.timeoutMs) && cfg.flopx.timeoutMs >= 100 && cfg.flopx.timeoutMs <= 10_000)) fail('FLOPX_TIMEOUT_MS must be a whole number 100-10000');
+  if (!(cfg.flopx.defaultTolerancePct >= 0 && cfg.flopx.defaultTolerancePct <= 100)) fail('FLOPX_DEFAULT_TOLERANCE_PCT must be 0-100');
   if (!Number.isInteger(cfg.port) || cfg.port < 1 || cfg.port > 65535) fail('PORT must be 1-65535');
   if (cfg.akash.minUptime7d > 1) fail('AKASH_MIN_UPTIME_7D is a ratio between 0 and 1');
   for (const [k, v] of Object.entries({ X402_QUOTE_PRICE_USDG: cfg.x402.quotePriceUsdg, X402_HOLD_PRICE_USDG: cfg.x402.holdPriceUsdg })) {

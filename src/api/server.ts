@@ -5,7 +5,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { AppError, bad, conflict, sha256 } from '../lib/util.ts';
 import type { Market, Caller } from '../engine/market.ts';
-import type { Preview } from '../domain/types.ts';
+import type { Job, Preview } from '../domain/types.ts';
 import { clientIp, connectingIp, requestCountry, viaCloudflare } from '../trust/screening.ts';
 import { handleMcp } from '../mcp/server.ts';
 import type { FakeBull } from '../settlement/fakeBull.ts';
@@ -88,7 +88,20 @@ export function previewView(p: Preview) {
     line_items: p.lineItems,
     max_exposure_usdg: p.maxExposureUsdg,
     policy_hash: p.policyHash,
+    ...(p.priceCheck ? { price_check: p.priceCheck } : {}),
     expires_at: utcMs(p.expiresAt),
+  };
+}
+
+/** Stored FLOPX price checks for the verifier views: shown next to the verdict, never part of it. */
+export function priceEvidence(j: Job) {
+  return {
+    price_index: {
+      source: 'flopx',
+      role: 'informational, not part of the verdict',
+      quote: j.priceChecks?.quote ?? null,
+      pre_funding: j.priceChecks?.pre_funding ?? null,
+    },
   };
 }
 
@@ -131,10 +144,10 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
   add('GET', '/v1/verdicts', async ({ query: q }) => listVerdicts(verdictReads(m, LOCKED.chainId), { ...(q.has('limit') ? { limit: Number(q.get('limit')) } : {}), ...(q.get('provider') ? { provider: q.get('provider')! } : {}), ...(q.get('gpu') ? { gpu: q.get('gpu')! } : {}) }), { limited: true });
   add('GET', '/v1/verdicts/:id', async ({ params }) => getVerdict(verdictReads(m, LOCKED.chainId), resolveJobKey(m.d.store, params.id!)), { limited: true });
   add('GET', '/v1/skus', () => ({ skus: m.skus() }));
-  add('GET', '/v1/offers', ({ query: q }) => ({
-    offers: m.offers({ sku: s(q.get('sku')) as any, gpus: n(q.get('gpus')), region: s(q.get('region')), trust_class: s(q.get('trust_class')) as any, max_usd_per_hour: s(q.get('max_usd_per_hour')), limit: limit(q.get('limit')) } as any),
+  add('GET', '/v1/offers', async ({ query: q }) => ({
+    offers: await m.offersWithPriceCheck({ sku: s(q.get('sku')) as any, gpus: n(q.get('gpus')), region: s(q.get('region')), trust_class: s(q.get('trust_class')) as any, max_usd_per_hour: s(q.get('max_usd_per_hour')), limit: limit(q.get('limit')) } as any),
   }), { limited: true });
-  add('POST', '/v1/quotes', ({ body }) => m.quoteView(m.createQuote(body)), { status: 201, limited: true });
+  add('POST', '/v1/quotes', async ({ body }) => m.quoteView(await m.createQuote(body)), { status: 201, limited: true });
   add('GET', '/v1/providers/:id', ({ params }) => m.getProvider(params.id!));
   add('GET', '/v1/receipts/:id', ({ params }) => m.receipt(params.id!));
 
@@ -162,7 +175,7 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
   };
   add('GET', '/v1/jobs/:id/verifier', async ({ params, caller }) => {
     const j = buyerJob(params.id!, caller());
-    return { job_id: j.id, verifier: link ? await link.buyerView(j) : linkView(m.d.store.get<LinkRecord>(LINK_COLL, j.id), LOCKED.chainId) };
+    return { job_id: j.id, verifier: link ? await link.buyerView(j) : linkView(m.d.store.get<LinkRecord>(LINK_COLL, j.id), LOCKED.chainId), external_evidence: priceEvidence(j) };
   });
   // the buyer's usage report: GPU readings from inside the rental, then the buyer's signed commit (relayed, no gas)
   add('POST', '/v1/jobs/:id/verifier/observation', ({ params, body, caller }) => needLink().buyerObserve(buyerJob(params.id!, caller()), body), { status: 202 });
@@ -202,7 +215,7 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
   };
   add('GET', '/v1/providers/me/jobs/:id/verifier', async ({ params, caller }) => {
     const j = providerJob(params.id!, caller());
-    return { job_id: j.id, verifier: await needLink().providerView(j) };
+    return { job_id: j.id, verifier: await needLink().providerView(j), external_evidence: priceEvidence(j) };
   });
   add('POST', '/v1/providers/me/jobs/:id/verifier/commit', ({ params, body, caller }) => needLink().providerCommit(providerJob(params.id!, caller()), body?.report, String(body?.signature ?? '')), { status: 202 });
   add('POST', '/v1/providers/me/verifier-node/prepare', ({ body, caller }) => {

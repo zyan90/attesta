@@ -1,3 +1,4 @@
+import type { PriceCheck, PriceCheckMode } from '../priceIndex/flopx.ts';
 /** RTX4090 is the test GPU: accepted only when ENABLE_TEST_SKU=1 (LOCKED.skus). */
 export type Sku = 'H100' | 'H200' | 'RTX4090';
 export type TrustClass = 'aggregated' | 'bonded_attested' | 'confidential';
@@ -74,6 +75,8 @@ export interface Quote {
   maxExposureUsdg: string;
   createdAt: number;
   expiresAt: number;
+  /** FLOPX price check at quote time (informational on the quote itself) */
+  priceCheck?: PriceCheck;
 }
 
 export type PreviewAction = 'reserve' | 'launch' | 'extend' | 'close';
@@ -95,6 +98,8 @@ export interface Preview {
   createdAt: number;
   expiresAt: number;
   usedAt?: number;
+  /** FLOPX price check for reserve and launch previews */
+  priceCheck?: PriceCheck;
 }
 
 export interface Policy {
@@ -108,6 +113,10 @@ export interface Policy {
   allowSkus: Sku[];
   maxMutationsPerHour: number;
   requirePreview: true;
+  /** FLOPX price check before funding: off | flag (default, information only) | block (refuse above the index or without a reading) */
+  priceCheck?: PriceCheckMode;
+  /** percent above the FLOPX index still counted as fair, 0-100 (default FLOPX_DEFAULT_TOLERANCE_PCT) */
+  priceTolerancePct?: number;
 }
 
 export interface BullStep {
@@ -200,6 +209,8 @@ export interface Transition {
 }
 
 export interface Job {
+  /** FLOPX price checks: at quote time and again right before the streams were prepared */
+  priceChecks?: { quote: PriceCheck | null; pre_funding: PriceCheck | null };
   id: string;
   state: JobState;
   buyer: string;

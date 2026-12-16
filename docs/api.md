@@ -91,3 +91,44 @@ Public, no key. Read straight from AttestaRegistry on Robinhood Chain (`0xB2c900
 | `GET /v1/verdicts/:id` | One rental: `:id` is an Attesta job id (`job_…`, once the job is registered on the verifier) or the registry job key (`0x…`). Returns its status, GPU, the provider's and buyer's commit and reveal status with transaction hashes, and `result`: `verdict` (`Match`, `Mismatch` or `Insufficient Evidence`), the result per field, flags and `tx_hash` of the finalizing transaction (`null` until finalized). |
 | `GET /v1/verdicts?limit=&provider=&gpu=` | Finalized verdicts, newest first. `provider` is the node agent address, `gpu` a product such as `H100`; `limit` 1 to 100 (default 20). |
 | `GET /v1/verifier/config` | Validator seats, fees in ATTESTA, the subsidy rate and how it splits the base fee, the subsidy vault balance, marketplaces registered and the commit/reveal windows. |
+
+## Price check (FLOPX GPU price index)
+
+Every quote, offer, spend preview and job carries `price_check`: the buyer's price per GPU-hour, Attesta fee included, compared with the [FLOPX](https://flopx.xyz) GPU price index. 1 USDG is taken as 1 USD. Attesta SKUs map to FLOPX ids `H100` → `H100_SXM`, `H200` → `H200`, `RTX4090` → `RTX4090`. How it works and why it never affects a verdict: [price-index.md](price-index.md).
+
+```json
+{
+  "source": "flopx",
+  "status": "fair",
+  "gpu": "RTX4090",
+  "quoted_price": "0.357",
+  "index_price": 0.3788,
+  "vs_index_pct": -5.75,
+  "tolerance_pct": 10,
+  "flopx_verdict": "cheaper-than-most",
+  "thin": false,
+  "flopx_updated_at": "2026-12-16T06:20:12.850Z",
+  "checked_at": "2026-12-16T06:21:00.000Z",
+  "response_hash": "sha256 of the raw FLOPX response body",
+  "onchain_index": { "price": 0.3788, "updated_at": "2026-12-16T06:20:12.000Z" },
+  "mode": "flag",
+  "usd_per_usdg": 1
+}
+```
+
+- `status`: `fair`, or `above_index` when `vs_index_pct` is more than `tolerance_pct`. `unavailable` when FLOPX did not answer in time (1.5 s), answered with an error or an unexpected shape, does not index the GPU, or its index is older than 30 minutes (`reason` says which). `skipped` when the check is off in the policy or on the server.
+- `flopx_verdict` is FLOPX's ranking of the price among listed offers (`below-all`, `cheaper-than-most`, `dearer-than-most`, `above-all`). It is information only: a price below the index can still be `dearer-than-most`, so the fair/above decision uses `vs_index_pct` alone. In offer lists the index is read once per GPU, so `flopx_verdict` is `null` for offers other than the cheapest of each GPU.
+- `onchain_index`: FlopxOracle `0xc2d1cacea37a0bc7f25e3396f69608f52cab50d5` on Robinhood Chain, read for comparison (`null` if the read failed).
+
+Where it appears:
+
+| Where | What |
+|---|---|
+| `POST /v1/quotes`, `POST /x402/v1/quotes`, MCP `create_quote` | the check at quote time, stored with the quote (always information: a quote has no wallet) |
+| `GET /v1/offers`, MCP `search_offers` | one per offer; the list waits at most the FLOPX timeout |
+| `POST /v1/spend/preview` (reserve, launch) | the check with your policy's settings |
+| `GET /v1/jobs/:id`, MCP `get_job`, the receipt | `price_check: { quote, pre_funding }`, both stored |
+| `GET /v1/jobs/:id/verifier`, `GET /v1/providers/me/jobs/:id/verifier` | `external_evidence.price_index`: the stored checks next to the onchain record, marked "informational, not part of the verdict" |
+| MCP `price_check { sku, price_per_gpu_hour? , offer_id? }` | a check on demand (read-only) |
+
+Your policy (`GET`/`PUT /v1/policy`, MCP `get_policy`/`set_policy`) has two settings: `priceCheck` (`price_check`): `off`, `flag` (default) or `block`; and `priceTolerancePct` (`price_tolerance_pct`): 0 to 100, default 10. In `block`, a launch or reserve preview is denied (`price_above_index: …`, or `price_check_unavailable: …` when there is no reading), and the launch itself checks again right before the payment streams are prepared and answers `403 price_above_index` (or `403 price_check_unavailable`) with the result in `error.details.price_check`; nothing is reserved or prepared. In `flag` and `off` nothing is ever blocked. Moving from `off` to `flag` to `block`, or lowering the tolerance, applies at once; the reverse is a loosening and needs a fresh wallet signature like any other.

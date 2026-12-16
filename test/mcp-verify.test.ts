@@ -80,7 +80,7 @@ test('MCP: every tool has a title and annotations; the verification tools read t
     const client = new Client({ name: 'test-agent', version: '1.0.0' });
     await client.connect(new StreamableHTTPClientTransport(new URL(`${w.url}/mcp`)));
     const { tools } = await client.listTools();
-    assert.equal(tools.length, 18);
+    assert.equal(tools.length, 19);
     assert.deepEqual(tools.slice(0, 3).map((t) => t.name), ['get_verdict', 'list_verdicts', 'get_verifier_config'], 'verification tools come first');
     for (const t of tools) {
       assert.ok(t.title, `${t.name} has a title`);
@@ -89,7 +89,7 @@ test('MCP: every tool has a title and annotations; the verification tools read t
       if (a.readOnlyHint) assert.equal(a.destructiveHint, false, `${t.name}: read-only is never destructive`);
     }
     const hint = (n: string) => tools.find((t) => t.name === n)!.annotations!;
-    for (const n of ['get_verdict', 'list_verdicts', 'get_verifier_config', 'list_skus', 'search_offers', 'get_job', 'list_jobs', 'get_receipt', 'get_policy', 'list_credits']) assert.equal(hint(n).readOnlyHint, true, n);
+    for (const n of ['get_verdict', 'list_verdicts', 'get_verifier_config', 'list_skus', 'search_offers', 'price_check', 'get_job', 'list_jobs', 'get_receipt', 'get_policy', 'list_credits']) assert.equal(hint(n).readOnlyHint, true, n);
     for (const n of ['create_quote', 'preview_spend', 'reserve_job', 'launch_job', 'submit_payment', 'close_job', 'extend_job', 'set_policy']) assert.equal(hint(n).readOnlyHint, false, n);
     assert.equal(hint('close_job').destructiveHint, true);
     assert.equal(hint('launch_job').destructiveHint, false);

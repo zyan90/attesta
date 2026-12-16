@@ -13,7 +13,7 @@ test('a wallet may create a limited number of spend previews per hour; closing i
     const m = w.app.market;
     const { job } = await launch(w); // one launch preview already used
     const caller = { key: m.issueKeyUnsafe(w.buyer.signer.address).key, country: null };
-    const q = m.createQuote({ sku: 'H100', gpus: 1, trust_class: 'bonded_attested', hours: 6 } as any);
+    const q = await m.createQuote({ sku: 'H100', gpus: 1, trust_class: 'bonded_attested', hours: 6 } as any);
     for (let i = 1; i < PREVIEWS_PER_HOUR; i++) await m.preview(caller, { action: 'launch', quote_id: q.id });
     await assert.rejects(m.preview(caller, { action: 'launch', quote_id: q.id }), (e: any) => e.status === 429 && e.code === 'rate_limited');
     await assert.rejects(m.preview(caller, { action: 'extend', job_id: job.id, extra_hours: 1 }), (e: any) => e.status === 429);
@@ -41,7 +41,7 @@ test('housekeeping deletes stale previews, idempotency replies and x402 nonces, 
     const idem: any[] = s.list('idempotency');
     assert.ok(idem.length >= 1 && idem.every((r) => typeof r.at === 'number'), 'idempotency replies carry their time');
     const caller = { key: m.issueKeyUnsafe(w.buyer.signer.address).key, country: null };
-    const q = m.createQuote({ sku: 'H100', gpus: 1, trust_class: 'bonded_attested', hours: 6 } as any);
+    const q = await m.createQuote({ sku: 'H100', gpus: 1, trust_class: 'bonded_attested', hours: 6 } as any);
     const unused = await m.preview(caller, { action: 'launch', quote_id: q.id });
     s.put('idempotency', { id: 'legacy-no-time', status: 200, payload: {} });
     s.create('x402_nonces', { id: '0xabc:1', at: m.now });
