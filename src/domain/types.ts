@@ -14,12 +14,16 @@ export interface AttestationRecord {
   reason?: string;
 }
 
+/** GPU form factor, where it changes the price (an H100 SXM, PCIe or NVL). Unknown means the SKU's default (SXM). */
+export type GpuInterface = 'sxm' | 'pcie' | 'nvl';
+
 export interface ProviderNode {
   nodeId: string;
   sku: Sku;
   gpus: number;
   gpuUuids: string[];
   priceNetPerGpuHour: string; // USDG
+  gpuInterface?: GpuInterface;
   available: boolean;
   measurement: string; // registered measurement the attestation must match
   lastAttestation?: AttestationRecord;
@@ -60,6 +64,7 @@ export interface Quote {
   providerId: string;
   nodeId: string;
   sku: Sku;
+  gpuInterface?: GpuInterface;
   gpus: number;
   trustClass: TrustClass;
   source: Source;

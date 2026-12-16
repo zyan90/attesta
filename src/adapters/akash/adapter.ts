@@ -19,6 +19,7 @@ import { signerFromKey, type Signer } from '../../trust/signing.ts';
 import { AkashError, type AkashClient, type AkashDeployment, type AkashLease, type AkashProvider } from './client.ts';
 import { AKASH_GPU, KEEP_ALIVE_COMMAND, akashResources, buildSdl } from './sdl.ts';
 import { activeLease, isEligibleAkashProvider, verifyAkashLease } from './lease.ts';
+import { gpuInterfaceOf } from '../../priceIndex/flopx.ts';
 
 export const AKASH_PROVIDER_ID = 'prv_akash';
 const LIVE = new Set(['provisioning', 'attesting', 'running', 'streaming', 'slice_verified']);
@@ -124,7 +125,9 @@ export class AkashAdapter {
           const k = Math.min(this.cfg.maxNodesPerShape, Math.floor(total / gpus));
           for (let i = 0; i < k; i++) {
             const nodeId = `akash-${sku.toLowerCase()}-x${gpus}-${i}`;
-            nodes.push({ nodeId, sku, gpus, gpuUuids: Array.from({ length: gpus }, (_, j) => `${nodeId}-gpu${j}`), priceNetPerGpuHour: net, available: true, measurement: `akash:${g.model}:${g.ram}` });
+            // the form factor of the Akash price row this offer is priced from (an H100 PCIe is priced lower than an SXM)
+            const gpuInterface = gpuInterfaceOf(price.interface);
+            nodes.push({ nodeId, sku, gpus, gpuUuids: Array.from({ length: gpus }, (_, j) => `${nodeId}-gpu${j}`), priceNetPerGpuHour: net, available: true, measurement: `akash:${g.model}:${g.ram}`, ...(gpuInterface ? { gpuInterface } : {}) });
           }
         }
       }
