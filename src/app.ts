@@ -5,6 +5,7 @@ import { Observability } from './lib/observability.ts';
 import { FakeIndexer, HttpIndexer, type StreamIndex } from './settlement/indexer.ts';
 import { isAddress, sameAddr, systemClock, type Clock } from './lib/util.ts';
 import { Market, type Alert } from './engine/market.ts';
+import { FlopxIndex, viemOracle } from './priceIndex/flopx.ts';
 import type { Confirmer } from './settlement/confirmer.ts';
 import { HttpBull, type BullClient } from './settlement/bull.ts';
 import { FakeBull } from './settlement/fakeBull.ts';
@@ -83,11 +84,11 @@ function liveSigner(cfg: Config, mode: string, name: string, spec: string, envKe
   });
 }
 
-type CfgOverride = Partial<Omit<Config, 'akash' | 'x402' | 'verifierLink'>> & { akash?: Partial<Config['akash']>; x402?: Partial<Config['x402']>; verifierLink?: Partial<Config['verifierLink']> };
+type CfgOverride = Partial<Omit<Config, 'akash' | 'x402' | 'verifierLink' | 'flopx'>> & { akash?: Partial<Config['akash']>; x402?: Partial<Config['x402']>; verifierLink?: Partial<Config['verifierLink']>; flopx?: Partial<Config['flopx']> };
 
 export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: string; store?: Store; log?: (m: string, x?: unknown) => void; onAlert?: (a: Alert) => void; obs?: Observability; verifierPort?: VerifierPort } = {}): App {
   const base = loadConfig();
-  const cfg: Config = { ...base, ...opts.cfg, akash: { ...base.akash, ...opts.cfg?.akash }, x402: { ...base.x402, ...opts.cfg?.x402 }, verifierLink: { ...base.verifierLink, ...opts.cfg?.verifierLink } } as Config;
+  const cfg: Config = { ...base, ...opts.cfg, akash: { ...base.akash, ...opts.cfg?.akash }, x402: { ...base.x402, ...opts.cfg?.x402 }, verifierLink: { ...base.verifierLink, ...opts.cfg?.verifierLink }, flopx: { ...base.flopx, ...opts.cfg?.flopx } } as Config;
   const clock = opts.clock ?? systemClock;
   if (NETWORK.testnet) {
     if (cfg.bullMode === 'http') throw new Error('Bull has no Robinhood testnet deployment: use BULL_MODE=fake on CHAIN_NETWORK=robinhood-testnet (Bull is tested on mainnet with small amounts)');
@@ -184,7 +185,9 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
     obs.observe('attesta_screener_latency_ms', ms);
     if (!ok) obs.inc('attesta_screener_errors_total');
   };
-  const market = new Market({ cfg, store, clock, bull, executor, panel, sanctions, index, obs, ...(opts.log ? { log: opts.log } : {}), ...(opts.onAlert ? { onAlert: opts.onAlert } : {}) });
+  // FLOPX price index: read-only HTTP check plus, optionally, FlopxOracle on the same RPC (never a transaction)
+  const priceIndex = new FlopxIndex(cfg.flopx, { now: () => clock.now(), oracle: cfg.flopx.oracleCheck ? viemOracle(cfg.rpcUrl) : null, log: (m) => market.log(m) });
+  const market = new Market({ cfg, store, clock, bull, executor, panel, sanctions, index, obs, priceIndex, ...(opts.log ? { log: opts.log } : {}), ...(opts.onAlert ? { onAlert: opts.onAlert } : {}) });
 
   let akash: AkashAdapter | undefined;
   let fakeAkash: FakeAkash | undefined;

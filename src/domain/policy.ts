@@ -17,8 +17,12 @@ export function defaultPolicy(wallet: string): Policy {
     allowSkus: [...LOCKED.skus],
     maxMutationsPerHour: 10,
     requirePreview: true,
+    priceCheck: 'flag',
   };
 }
+
+/** off < flag < block: a higher rank checks prices more strictly. */
+const PRICE_CHECK_RANK = { off: 0, flag: 1, block: 2 } as const;
 
 /** Effective per-job cap: the policy's own cap, never above the locked $1,000 while Bull is unaudited. */
 export const effectiveJobCap = (p: Policy): Raw => min(toRaw(p.maxUsdgPerJob), toRaw(LOCKED.maxJobUsdg));
@@ -69,7 +73,10 @@ export function isTightening(cur: Policy, next: Partial<Policy>): boolean {
     (next.maxHoursPerJob === undefined || next.maxHoursPerJob <= cur.maxHoursPerJob) &&
     (next.maxMutationsPerHour === undefined || next.maxMutationsPerHour <= cur.maxMutationsPerHour) &&
     (next.allowTrustClasses === undefined || next.allowTrustClasses.every((t) => cur.allowTrustClasses.includes(t))) &&
-    (next.allowSkus === undefined || next.allowSkus.every((s) => cur.allowSkus.includes(s)))
+    (next.allowSkus === undefined || next.allowSkus.every((s) => cur.allowSkus.includes(s))) &&
+    // off -> flag -> block and a lower price tolerance are tightening; the reverse needs a fresh signature
+    (next.priceCheck === undefined || PRICE_CHECK_RANK[next.priceCheck] >= PRICE_CHECK_RANK[cur.priceCheck ?? 'flag']) &&
+    (next.priceTolerancePct === undefined || cur.priceTolerancePct === undefined || next.priceTolerancePct <= cur.priceTolerancePct)
   );
 }
 

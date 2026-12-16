@@ -60,7 +60,7 @@ export class X402Routes {
         prepare: async (body, mk) => {
           // validate only: nothing is stored until the payment has settled
           mk.buildQuote(body ?? {});
-          return async (payer) => ({ ...mk.quoteView(mk.createQuote(body ?? {})), paid_by: payer });
+          return async (payer) => ({ ...mk.quoteView(await mk.createQuote(body ?? {})), paid_by: payer });
         },
       },
       {

@@ -41,7 +41,7 @@ let seq = 0;
 
 export async function world(cfg: Record<string, unknown> = {}, opts: { store?: Store; verifierPort?: VerifierPort } = {}): Promise<World> {
   const clock = new ManualClock();
-  const app = createApp({ clock, ...(opts.verifierPort ? { verifierPort: opts.verifierPort } : {}), ...(opts.store ? { store: opts.store } : { dbPath: ':memory:' }), cfg: { bullMode: 'fake', intervalSeconds: 900, ...cfg } as any });
+  const app = createApp({ clock, ...(opts.verifierPort ? { verifierPort: opts.verifierPort } : {}), ...(opts.store ? { store: opts.store } : { dbPath: ':memory:' }), cfg: { bullMode: 'fake', intervalSeconds: 900, ...cfg, flopx: { mode: 'off', oracleCheck: false, ...(cfg.flopx as object | undefined) } } as any });
   await app.init();
   const api = buildApi(app.market, app.fakeBull, app.x402, app.x402Chain, app.verifierLink);
   const server = api.server();
