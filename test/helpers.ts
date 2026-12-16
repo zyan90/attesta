@@ -18,7 +18,7 @@ export interface World {
   close(): Promise<void>;
   buyer: { signer: Signer; client: AttestaClient };
   providers: Prov[];
-  addProvider(opts?: { price?: string; trust?: 'bonded_attested'; region?: string }): Promise<Prov>;
+  addProvider(opts?: { price?: string; trust?: 'bonded_attested'; region?: string; gpuInterface?: 'sxm' | 'pcie' | 'nvl' }): Promise<Prov>;
   fund(jobId: string, view?: any): Promise<any>;
   cancelAll(jobId: string): Promise<any>;
   tick(): Promise<void>;
@@ -78,7 +78,7 @@ export async function world(cfg: Record<string, unknown> = {}, opts: { store?: S
         agent_key: agent.address,
         trust_class: opts.trust ?? 'bonded_attested',
         region: opts.region ?? 'us-east',
-        nodes: [{ node_id: nodeId, sku: 'H100', gpus: 1, gpu_uuids: uuids, price_net_usdg_per_gpu_hour: opts.price ?? '2.00', measurement }],
+        nodes: [{ node_id: nodeId, sku: 'H100', gpus: 1, gpu_uuids: uuids, price_net_usdg_per_gpu_hour: opts.price ?? '2.00', measurement, ...(opts.gpuInterface ? { gpu_interface: opts.gpuInterface } : {}) }],
       });
       const agreementId = bull.sendBond(reg.bond_transactions[0].ref);
       await client.providers.confirmBond(agreementId);

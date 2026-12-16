@@ -8,7 +8,7 @@ import type { AddressInfo } from 'node:net';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { world, launch, type World } from './helpers.ts';
-import { FLOPX_GPU, FlopxIndex, judge, parseCheck, perGpuHour, priceKey, rebase, STALE_MS } from '../src/priceIndex/flopx.ts';
+import { FLOPX_GPU, FlopxIndex, flopxGpu, gpuInterfaceOf, judge, parseCheck, perGpuHour, priceKey, rebase, STALE_MS } from '../src/priceIndex/flopx.ts';
 import { defaultPolicy, isTightening } from '../src/domain/policy.ts';
 import { linkView, LINK_COLL } from '../src/verifierLink/link.ts';
 import { LOCKED } from '../src/config.ts';
@@ -26,7 +26,7 @@ interface Fake {
 
 /** A fake FLOPX /v1/check: vsIndexPct and verdict from a fixed index per GPU. */
 async function fakeFlopx(): Promise<Fake> {
-  const f: Fake = { url: '', calls: [], index: { H100_SXM: 2.0, H200: 4.0, RTX4090: 0.4 }, mode: 'ok', updatedAt: () => new Date().toISOString(), lastBody: '', close: async () => {} };
+  const f: Fake = { url: '', calls: [], index: { H100_SXM: 2.0, H100_PCIE: 1.6, H100_NVL: 2.2, H200: 4.0, RTX4090: 0.4 }, mode: 'ok', updatedAt: () => new Date().toISOString(), lastBody: '', close: async () => {} };
   const server = createServer((req: IncomingMessage, res) => {
     const u = new URL(req.url!, 'http://x');
     const gpu = u.searchParams.get('gpu') ?? '';
@@ -328,6 +328,67 @@ test('price index: the MCP price_check tool and search_offers return the same re
     assert.equal((await call('price_check', { sku: 'H100' })).error, true, 'a price or an offer is required');
     const quote = await call('create_quote', { sku: 'H100', gpus: 1, trust_class: 'bonded_attested', hours: 6 });
     assert.equal(quote.body.price_check.status, 'fair');
+    await client.close();
+  } finally {
+    await w.close();
+    await f.close();
+  }
+});
+
+test('price index: an H100 PCIe or NVL is checked against its own FLOPX index, never the SXM one', async () => {
+  assert.equal(flopxGpu('H100'), 'H100_SXM');
+  assert.equal(flopxGpu('H100', 'sxm'), 'H100_SXM');
+  assert.equal(flopxGpu('H100', 'pcie'), 'H100_PCIE');
+  assert.equal(flopxGpu('H100', 'nvl'), 'H100_NVL');
+  assert.equal(flopxGpu('H200', 'nvl'), 'H200_NVL');
+  assert.equal(flopxGpu('H200', 'pcie'), 'H200', 'no H200 PCIe index: the SKU default');
+  assert.equal(flopxGpu('RTX4090', 'pcie'), 'RTX4090');
+  assert.equal(gpuInterfaceOf('SXM5'), 'sxm');
+  assert.equal(gpuInterfaceOf('PCIe'), 'pcie');
+  assert.equal(gpuInterfaceOf('NVIDIA H100 PCIe'), 'pcie');
+  assert.equal(gpuInterfaceOf('NVIDIA H100 NVL'), 'nvl');
+  assert.equal(gpuInterfaceOf('NVIDIA H100 80GB HBM3'), 'sxm');
+  assert.equal(gpuInterfaceOf('NVIDIA H100'), undefined);
+  assert.equal(gpuInterfaceOf(null), undefined);
+
+  const f = await fakeFlopx();
+  const w = await priced(f);
+  try {
+    // two H100 providers at the same price: an SXM (index 2.00) and a PCIe card (index 1.60)
+    await w.addProvider();
+    const pcie = await w.addProvider({ gpuInterface: 'pcie' });
+    const offers: any = await (await fetch(`${w.url}/v1/offers?sku=H100`)).json();
+    const byIface = (i: string | null) => offers.offers.find((o: any) => o.gpu_interface === i);
+    assert.equal(byIface(null).price_check.gpu, 'H100_SXM');
+    assert.equal(byIface(null).price_check.status, 'fair');
+    assert.equal(byIface('pcie').price_check.gpu, 'H100_PCIE');
+    assert.equal(byIface('pcie').price_check.index_price, 1.6);
+    assert.equal(byIface('pcie').price_check.vs_index_pct, 28.75);
+    assert.equal(byIface('pcie').price_check.status, 'above_index', '2.06 is fair for an SXM but 29% over the PCIe index');
+    assert.ok(f.calls.some((c) => c.gpu === 'H100_PCIE') && f.calls.some((c) => c.gpu === 'H100_SXM'), 'one reading per form factor');
+
+    // the quote, the preview and the stored job checks all use the node's form factor
+    const offerId = byIface('pcie').id;
+    const q: any = await w.buyer.client.quotes.create({ sku: 'H100', gpus: 1, trust_class: 'bonded_attested', hours: 6, offer_id: offerId });
+    assert.equal(q.price_check.gpu, 'H100_PCIE');
+    const pv: any = await w.buyer.client.spend.preview({ action: 'launch', quote_id: q.quote_id });
+    assert.equal(pv.price_check.gpu, 'H100_PCIE');
+    const job: any = await w.buyer.client.jobs.launch({ preview_id: pv.preview_id, quote_id: q.quote_id });
+    assert.equal(job.price_check.quote.gpu, 'H100_PCIE');
+    assert.equal(job.price_check.pre_funding.gpu, 'H100_PCIE');
+    assert.equal(job.provider_id, pcie.id);
+
+    // a bad form factor is refused at registration
+    const bad = w.addProvider({ gpuInterface: 'pci' as any });
+    await assert.rejects(bad, (e: any) => e.code === 'bad_gpu_interface');
+
+    // the MCP tool takes a form factor for a bare price
+    const client = new Client({ name: 'test-agent', version: '1.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${w.url}/mcp`)));
+    const r: any = await client.callTool({ name: 'price_check', arguments: { sku: 'H100', price_per_gpu_hour: 1.7, gpu_interface: 'pcie' } });
+    const body = JSON.parse(r.content[0].text);
+    assert.equal(body.gpu, 'H100_PCIE');
+    assert.equal(body.status, 'fair');
     await client.close();
   } finally {
     await w.close();

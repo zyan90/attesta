@@ -32,7 +32,7 @@ The public chain, contract and product parameters, read from the pins and config
     { "id": "aggregated", "fee_bps": 500 },
     { "id": "bonded_attested", "fee_bps": 300 }
   ],
-  "caps": { "max_job_usdg": "1000", "min_job_usdg": "10", "interval_seconds": 900, "max_gpus": 8 },
+  "caps": { "max_job_usdg": "1000", "min_job_usdg": "2", "interval_seconds": 900, "max_gpus": 8 },
   "panel": { "size": 3, "threshold": 2 }
 }
 ```
@@ -43,7 +43,7 @@ The public chain, contract and product parameters, read from the pins and config
 | `verifier` | `addressesFor(chain_id)` from `@attesta/contracts`; `null` on a chain with no verifier deployment |
 | `tiers` | trust classes a buyer can book now (`confidential` only with `CONFIDENTIAL_CLASS_ENABLED`), each with Attesta's fee |
 | `caps.interval_seconds` | `INTERVAL_SECONDS` (default 900) |
-| `caps.min_job_usdg` | `MIN_JOB_USDG` (default 10) |
+| `caps.min_job_usdg` | `MIN_JOB_USDG` (2 on the live API; 10 if unset) |
 | `caps.max_job_usdg` | `LOCKED.maxJobUsdg` (until Bull is audited) |
 | `panel` | the verifier quorum: `threshold` of `size` signed votes release an interval |
 
@@ -94,7 +94,7 @@ Public, no key. Read straight from AttestaRegistry on Robinhood Chain (`0xB2c900
 
 ## Price check (FLOPX GPU price index)
 
-Every quote, offer, spend preview and job carries `price_check`: the buyer's price per GPU-hour, Attesta fee included, compared with the [FLOPX](https://flopx.xyz) GPU price index. 1 USDG is taken as 1 USD. Attesta SKUs map to FLOPX ids `H100` → `H100_SXM`, `H200` → `H200`, `RTX4090` → `RTX4090`. How it works and why it never affects a verdict: [price-index.md](price-index.md).
+Every quote, offer, spend preview and job carries `price_check`: the buyer's price per GPU-hour, Attesta fee included, compared with the [FLOPX](https://flopx.xyz) GPU price index. 1 USDG is taken as 1 USD. Attesta SKUs map to FLOPX ids `H100` → `H100_SXM`, `H200` → `H200`, `RTX4090` → `RTX4090`, unless the offer's `gpu_interface` says otherwise: an H100 `pcie` is checked as `H100_PCIE`, an H100 `nvl` as `H100_NVL`, an H200 `nvl` as `H200_NVL`. Providers declare `gpu_interface` (`sxm`, `pcie` or `nvl`) per node when they register; Akash offers take it from the Akash price they are priced from; `null` means SXM. How it works and why it never affects a verdict: [price-index.md](price-index.md).
 
 ```json
 {
@@ -129,6 +129,6 @@ Where it appears:
 | `POST /v1/spend/preview` (reserve, launch) | the check with your policy's settings |
 | `GET /v1/jobs/:id`, MCP `get_job`, the receipt | `price_check: { quote, pre_funding }`, both stored |
 | `GET /v1/jobs/:id/verifier`, `GET /v1/providers/me/jobs/:id/verifier` | `external_evidence.price_index`: the stored checks next to the onchain record, marked "informational, not part of the verdict" |
-| MCP `price_check { sku, price_per_gpu_hour? , offer_id? }` | a check on demand (read-only) |
+| MCP `price_check { sku, price_per_gpu_hour?, offer_id?, gpu_interface? }` | a check on demand (read-only) |
 
 Your policy (`GET`/`PUT /v1/policy`, MCP `get_policy`/`set_policy`) has two settings: `priceCheck` (`price_check`): `off`, `flag` (default) or `block`; and `priceTolerancePct` (`price_tolerance_pct`): 0 to 100, default 10. In `block`, a launch or reserve preview is denied (`price_above_index: …`, or `price_check_unavailable: …` when there is no reading), and the launch itself checks again right before the payment streams are prepared and answers `403 price_above_index` (or `403 price_check_unavailable`) with the result in `error.details.price_check`; nothing is reserved or prepared. In `flag` and `off` nothing is ever blocked. Moving from `off` to `flag` to `block`, or lowering the tolerance, applies at once; the reverse is a loosening and needs a fresh wallet signature like any other.

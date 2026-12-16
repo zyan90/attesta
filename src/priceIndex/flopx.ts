@@ -5,7 +5,7 @@
 // changes a verifier verdict (docs/price-index.md).
 import { createPublicClient, http, parseAbi, stringToHex } from 'viem';
 import type { Config } from '../config.ts';
-import type { Sku } from '../domain/types.ts';
+import type { Sku, GpuInterface } from '../domain/types.ts';
 import { sha256 } from '../lib/util.ts';
 
 export type PriceCheckMode = 'off' | 'flag' | 'block';
@@ -37,8 +37,29 @@ export interface PriceCheck {
   usd_per_usdg: 1;
 }
 
-/** Attesta SKU -> FLOPX GPU id (confirmed against GET https://flopx.xyz/v1/gpus). */
+/** Attesta SKU -> FLOPX GPU id (confirmed against GET https://flopx.xyz/v1/gpus). The default form factor of each SKU. */
 export const FLOPX_GPU: Record<Sku, string> = { H100: 'H100_SXM', H200: 'H200', RTX4090: 'RTX4090' };
+
+/** Form factors FLOPX prices separately: H100 PCIe and NVL, H200 NVL (an H200 is SXM unless NVL). */
+const FLOPX_VARIANT: Partial<Record<Sku, Partial<Record<GpuInterface, string>>>> = {
+  H100: { sxm: 'H100_SXM', pcie: 'H100_PCIE', nvl: 'H100_NVL' },
+  H200: { sxm: 'H200', nvl: 'H200_NVL' },
+};
+
+/** The FLOPX GPU id for a SKU in a given form factor (unknown: the SKU's default). */
+export function flopxGpu(sku: Sku, iface?: GpuInterface | null): string | null {
+  return (iface && FLOPX_VARIANT[sku]?.[iface]) || FLOPX_GPU[sku] || null;
+}
+
+/** A form factor from free text: an Akash interface ("SXM5", "PCIe"), a nvidia-smi name ("NVIDIA H100 PCIe", "NVIDIA H100 NVL"). */
+export function gpuInterfaceOf(text: unknown): GpuInterface | undefined {
+  if (typeof text !== 'string') return undefined;
+  const t = text.toLowerCase();
+  if (/\bnvl\b/.test(t)) return 'nvl';
+  if (/pcie/.test(t)) return 'pcie';
+  if (/sxm|hbm3/.test(t)) return 'sxm';
+  return undefined;
+}
 
 export const FLOPX_ORACLE = '0xc2d1cacea37a0bc7f25e3396f69608f52cab50d5' as const;
 const ORACLE_ABI = parseAbi(['function getPrice(bytes32 gpu) view returns (uint64 price, uint32 updatedAt)']);
