@@ -1,0 +1,26 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.zyan90/attesta",
+  "title": "Attesta",
+  "description": "Verify GPU compute on Robinhood Chain: onchain verdicts per rental, then rent H100/H200 in USDG.",
+  "version": "0.1.0",
+  "websiteUrl": "https://www.attestagpu.xyz",
+  "repository": {
+    "url": "https://github.com/zyan90/attesta",
+    "source": "github"
+  },
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://api.attestagpu.xyz/mcp",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Bearer atk_... API key from a wallet sign-in. Only the rental tools need it; the verification and catalogue tools work without it.",
+          "isRequired": false,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}
