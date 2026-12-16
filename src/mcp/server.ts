@@ -12,6 +12,8 @@ import type { Sku } from '../domain/types.ts';
 import type { Caller, Market } from '../engine/market.ts';
 import { bearer, previewView } from '../api/server.ts';
 import { requestCountry } from '../trust/screening.ts';
+import { publicConfig } from '../api/publicConfig.ts';
+import { getVerdict, listVerdicts, resolveJobKey, verdictReads, verifierConfig } from '../verifierLink/verdicts.ts';
 
 const sku = z.enum(LOCKED.skus as readonly Sku[] as [Sku, ...Sku[]]);
 const trustClass = z.enum(['aggregated', 'bonded_attested', 'confidential']);
@@ -19,7 +21,13 @@ const confirm = z.literal(true).describe('Must be true: you have shown the previ
 
 /** `limit` throws a 429 when the client is over the free-tier limit (same bucket as the REST free routes). */
 export function buildMcp(m: Market, caller: () => Caller, limit: () => void = () => {}) {
-  const server = new McpServer({ name: 'attesta', version: '0.1.0' });
+  const server = new McpServer(
+    { name: 'attesta', version: '0.1.0' },
+    {
+      instructions:
+        'Attesta verifies GPU compute on Robinhood Chain. Each rental is judged by the onchain AttestaRegistry: the provider and buyer commit usage reports, reveal them, and the registry finalizes a verdict (Match, Mismatch or Insufficient Evidence) that anyone can recompute. Use get_verdict, list_verdicts and get_verifier_config to read that record. Rentals come second: list_skus, search_offers and create_quote are free; reserving, launching, extending or closing a job needs an API key, a preview_spend first and confirm: true. Payments are Bull streams in USDG that your wallet signs; no tool can move funds.',
+    },
+  );
   const run = async (fn: () => unknown) => {
     try {
       const out = await fn();
@@ -31,10 +39,23 @@ export function buildMcp(m: Market, caller: () => Caller, limit: () => void = ()
   };
   // Registered through an untyped shim: the SDK's zod generics exhaust tsc's memory. Inputs are
   // still validated at runtime by the zod shapes below.
-  const tool = (name: string, desc: string, shape: Record<string, unknown>, cb: (a: any) => unknown) => (server as any).tool(name, desc, shape, cb);
+  // Every tool carries a title and MCP annotations: read-only tools say so; tools that change state say
+  // whether they can undo or remove something (destructiveHint) and whether a repeat call changes nothing more.
+  type Hints = { title: string; readOnly?: boolean; destructive?: boolean; idempotent?: boolean; openWorld?: boolean };
+  const tool = (name: string, h: Hints, desc: string, shape: Record<string, unknown>, cb: (a: any) => unknown) =>
+    (server as any).registerTool(
+      name,
+      {
+        title: h.title,
+        description: desc,
+        inputSchema: shape,
+        annotations: { title: h.title, readOnlyHint: !!h.readOnly, destructiveHint: h.readOnly ? false : !!h.destructive, idempotentHint: h.readOnly ? true : !!h.idempotent, openWorldHint: !!h.openWorld },
+      },
+      cb,
+    );
   // the free, unauthenticated catalogue calls share the REST free-tier limit (no bypass through MCP)
-  const limitedTool = (name: string, desc: string, shape: Record<string, unknown>, cb: (a: any) => unknown) =>
-    tool(name, desc, shape, (a: any) => {
+  const limitedTool = (name: string, h: Hints, desc: string, shape: Record<string, unknown>, cb: (a: any) => unknown) =>
+    tool(name, h, desc, shape, (a: any) => {
       try {
         limit();
       } catch (e) {
@@ -45,20 +66,27 @@ export function buildMcp(m: Market, caller: () => Caller, limit: () => void = ()
       return cb(a);
     });
 
-  tool('list_skus', `List the GPU products sold on Attesta (${skuList()}).`, {}, () => run(() => m.skus()));
-  limitedTool('search_offers', 'Search available, attested GPU offers. Prices are USDG per GPU-hour.', { sku: sku.optional(), gpus: z.number().int().min(1).max(8).optional(), region: z.string().optional(), trust_class: trustClass.optional(), max_usd_per_hour: z.string().optional(), limit: z.number().int().min(1).max(100).optional() }, (a: any) => run(() => m.offers(a as any)));
-  limitedTool('create_quote', 'Bind a 60-second quote. Give exactly one of hours or cap_usdg.', { sku, gpus: z.number().int().min(1).max(8), trust_class: trustClass, hours: z.number().positive().optional(), cap_usdg: z.string().optional(), region: z.string().optional(), offer_id: z.string().optional() }, (a: any) => run(() => m.quoteView(m.createQuote(a as any))));
-  tool('preview_spend', 'Show exact USDG cost, fees, and remaining caps before any reservation or payment. Must be called and confirmed before reserve_job, launch_job, extend_job, or close_job.', { action: z.enum(['reserve', 'launch', 'extend', 'close']), quote_id: z.string().optional(), job_id: z.string().optional(), extra_hours: z.number().min(0).optional() }, (a: any) => run(async () => previewView(await m.preview(caller(), a as any))));
-  tool('reserve_job', 'Hold the quoted GPUs for 5 minutes. Requires a confirmed reserve preview.', { preview_id: z.string(), quote_id: z.string(), confirm }, (a: any) => run(() => m.reserve(caller(), a.preview_id, a.quote_id)));
-  tool('launch_job', 'Launch a job. Returns unsigned Bull transactions (fee stream + first interval) for your wallet to sign and send. Requires a confirmed launch preview.', { preview_id: z.string(), quote_id: z.string(), image: z.string().optional(), command: z.string().optional(), confirm }, (a: any) => run(() => m.launch(caller(), { preview_id: a.preview_id, quote_id: a.quote_id, workload: { ...(a.image ? { image: a.image } : {}), ...(a.command ? { command: a.command } : {}) } })));
-  tool('submit_payment', 'After sending a stream transaction, report the stream id (from the StreamCreated event). Attesta confirms it on chain via Bull before marking it funded.', { job_id: z.string(), stream_key: z.string(), stream_id: z.string(), tx_hashes: z.array(z.string()).optional() }, (a: any) => run(() => m.confirmFunded(caller(), a.job_id, { stream_key: a.stream_key, stream_id: a.stream_id, ...(a.tx_hashes ? { tx_hashes: a.tx_hashes } : {}) })));
-  tool('get_job', 'Job status, current interval, and next_actions (transactions to fund or cancel).', { job_id: z.string() }, (a: any) => run(() => m.getJob(caller(), a.job_id)));
-  tool('list_jobs', 'List your jobs.', {}, () => run(() => m.listJobs(caller())));
-  tool('close_job', 'Stop a job now. Streams are paused immediately; next_actions returns the cancel transactions that refund unvested USDG. Requires a confirmed close preview.', { preview_id: z.string(), job_id: z.string(), reason: z.string().optional(), confirm }, (a: any) => run(() => m.close(caller(), a.job_id, a.preview_id, a.reason)));
-  tool('extend_job', 'Add hours to a running job under the same caps. Requires a confirmed extend preview.', { preview_id: z.string(), job_id: z.string(), extra_hours: z.number().positive(), confirm }, (a: any) => run(() => m.extend(caller(), a.job_id, a.preview_id, a.extra_hours)));
-  tool('get_receipt', 'Public receipt: Bull streams, attestation, signed meters, and every panel vote.', { job_id: z.string() }, (a: any) => run(() => m.receipt(a.job_id)));
-  tool('get_policy', 'Your spend policy.', {}, () => run(() => m.getPolicy(caller().key.wallet)));
-  tool('set_policy', 'Tighten your spend policy (loosening needs a human wallet sign-in over REST).', { hourly_cap_usdg: z.string().optional(), session_cap_usdg: z.string().optional(), daily_cap_usdg: z.string().optional(), max_hours_per_job: z.number().positive().optional(), allow_trust_classes: z.array(trustClass).optional() }, (a: any) =>
+  // verification first: the onchain record of each rental, readable by anyone
+  const reads = () => verdictReads(m, LOCKED.chainId);
+  limitedTool('get_verdict', { title: 'Get a GPU verdict', readOnly: true, openWorld: true }, 'Verification: the onchain verdict for one rental, read from AttestaRegistry on Robinhood Chain: Match, Mismatch or Insufficient Evidence, the result for every field, whether the provider and buyer committed and revealed their usage reports, and the transaction hashes. Give an Attesta job id (job_…) or the registry job key (0x…). No key needed.', { id: z.string().describe('Attesta job id (job_…) or 0x job key') }, (a: any) => run(() => getVerdict(reads(), resolveJobKey(m.d.store, a.id))));
+  limitedTool('list_verdicts', { title: 'List recent verdicts', readOnly: true, openWorld: true }, 'Verification: recent finalized verdicts from AttestaRegistry, newest first, optionally for one provider (its node agent address) or one GPU (e.g. H100). No key needed.', { limit: z.number().int().min(1).max(100).optional(), provider: z.string().optional().describe('node agent 0x address'), gpu: z.string().optional().describe('GPU product, e.g. H100') }, (a: any) => run(() => listVerdicts(reads(), a)));
+  limitedTool('get_verifier_config', { title: 'Get verifier configuration', readOnly: true, openWorld: true }, "Verification: the verifier as deployed on Robinhood Chain: contract addresses, validator seats, fees in ATTESTA, how the subsidy splits the base fee, and the vault balance; plus this marketplace's chain, panel and fee tiers (GET /v1/config). No key needed.", {}, () => run(async () => ({ marketplace: publicConfig(m.d.cfg), verifier: await verifierConfig(reads()) })));
+
+  // rentals
+  tool('list_skus', { title: 'List GPU products', readOnly: true }, `List the GPU products sold on Attesta (${skuList()}).`, {}, () => run(() => m.skus()));
+  limitedTool('search_offers', { title: 'Search GPU offers', readOnly: true, openWorld: true }, 'Search available, attested GPU offers. Prices are USDG per GPU-hour.', { sku: sku.optional(), gpus: z.number().int().min(1).max(8).optional(), region: z.string().optional(), trust_class: trustClass.optional(), max_usd_per_hour: z.string().optional(), limit: z.number().int().min(1).max(100).optional() }, (a: any) => run(() => m.offers(a as any)));
+  limitedTool('create_quote', { title: 'Create a quote' }, 'Bind a 60-second quote. Give exactly one of hours or cap_usdg.', { sku, gpus: z.number().int().min(1).max(8), trust_class: trustClass, hours: z.number().positive().optional(), cap_usdg: z.string().optional(), region: z.string().optional(), offer_id: z.string().optional() }, (a: any) => run(() => m.quoteView(m.createQuote(a as any))));
+  tool('preview_spend', { title: 'Preview a spend' }, 'Show exact USDG cost, fees, and remaining caps before any reservation or payment. Must be called and confirmed before reserve_job, launch_job, extend_job, or close_job.', { action: z.enum(['reserve', 'launch', 'extend', 'close']), quote_id: z.string().optional(), job_id: z.string().optional(), extra_hours: z.number().min(0).optional() }, (a: any) => run(async () => previewView(await m.preview(caller(), a as any))));
+  tool('reserve_job', { title: 'Reserve GPUs', openWorld: true }, 'Hold the quoted GPUs for 5 minutes. Requires a confirmed reserve preview.', { preview_id: z.string(), quote_id: z.string(), confirm }, (a: any) => run(() => m.reserve(caller(), a.preview_id, a.quote_id)));
+  tool('launch_job', { title: 'Rent GPUs (launch a job)', openWorld: true }, 'Launch a job. Returns unsigned Bull transactions (fee stream + first interval) for your wallet to sign and send. Requires a confirmed launch preview.', { preview_id: z.string(), quote_id: z.string(), image: z.string().optional(), command: z.string().optional(), confirm }, (a: any) => run(() => m.launch(caller(), { preview_id: a.preview_id, quote_id: a.quote_id, workload: { ...(a.image ? { image: a.image } : {}), ...(a.command ? { command: a.command } : {}) } })));
+  tool('submit_payment', { title: 'Report a payment stream', idempotent: true, openWorld: true }, 'After sending a stream transaction, report the stream id (from the StreamCreated event). Attesta confirms it on chain via Bull before marking it funded.', { job_id: z.string(), stream_key: z.string(), stream_id: z.string(), tx_hashes: z.array(z.string()).optional() }, (a: any) => run(() => m.confirmFunded(caller(), a.job_id, { stream_key: a.stream_key, stream_id: a.stream_id, ...(a.tx_hashes ? { tx_hashes: a.tx_hashes } : {}) })));
+  tool('get_job', { title: 'Get a job', readOnly: true }, 'Job status, current interval, and next_actions (transactions to fund or cancel).', { job_id: z.string() }, (a: any) => run(() => m.getJob(caller(), a.job_id)));
+  tool('list_jobs', { title: 'List your jobs', readOnly: true }, 'List your jobs.', {}, () => run(() => m.listJobs(caller())));
+  tool('close_job', { title: 'Stop a job', destructive: true, openWorld: true }, 'Stop a job now. Streams are paused immediately; next_actions returns the cancel transactions that refund unvested USDG. Requires a confirmed close preview.', { preview_id: z.string(), job_id: z.string(), reason: z.string().optional(), confirm }, (a: any) => run(() => m.close(caller(), a.job_id, a.preview_id, a.reason)));
+  tool('extend_job', { title: 'Extend a job', openWorld: true }, 'Add hours to a running job under the same caps. Requires a confirmed extend preview.', { preview_id: z.string(), job_id: z.string(), extra_hours: z.number().positive(), confirm }, (a: any) => run(() => m.extend(caller(), a.job_id, a.preview_id, a.extra_hours)));
+  tool('get_receipt', { title: 'Get a job receipt', readOnly: true }, 'Public receipt: Bull streams, attestation, signed meters, and every panel vote.', { job_id: z.string() }, (a: any) => run(() => m.receipt(a.job_id)));
+  tool('get_policy', { title: 'Get your spend policy', readOnly: true }, 'Your spend policy.', {}, () => run(() => m.getPolicy(caller().key.wallet)));
+  tool('set_policy', { title: 'Tighten your spend policy', destructive: true, idempotent: true }, 'Tighten your spend policy (loosening needs a human wallet sign-in over REST).', { hourly_cap_usdg: z.string().optional(), session_cap_usdg: z.string().optional(), daily_cap_usdg: z.string().optional(), max_hours_per_job: z.number().positive().optional(), allow_trust_classes: z.array(trustClass).optional() }, (a: any) =>
     run(() =>
       m.setPolicy(caller(), {
         ...(a.hourly_cap_usdg ? { hourlyCapUsdg: a.hourly_cap_usdg } : {}),
@@ -69,7 +97,7 @@ export function buildMcp(m: Market, caller: () => Caller, limit: () => void = ()
       }),
     ),
   );
-  tool('list_credits', 'Credits owed to your wallet for compute that was not delivered (a failed provision or interval). Attesta pays them back in USDG from its treasury; each shows open or paid with the payout transaction.', {}, () => run(() => m.credits(caller().key.wallet)));
+  tool('list_credits', { title: 'List your credits', readOnly: true }, 'Credits owed to your wallet for compute that was not delivered (a failed provision or interval). Attesta pays them back in USDG from its treasury; each shows open or paid with the payout transaction.', {}, () => run(() => m.credits(caller().key.wallet)));
   return server;
 }
 

@@ -81,3 +81,13 @@ Signed in. A credit is what you paid for compute that was not delivered: USDG th
 ```
 
 `balance_usdg` is what is still owed (open credits). A paid credit names the treasury transfer (`paid_tx`), which Attesta checks on chain before recording it. Operators record payouts with `npm run credits -- mark-paid --wallet 0x… --tx 0x…` (scripts/credits.ts).
+
+## Verification (onchain, read-only)
+
+Public, no key. Read straight from AttestaRegistry on Robinhood Chain (`0xB2c9002fC057d5A7499b7402dB18DB44440b73C0`) and cached for 15 seconds. The MCP tools `get_verdict`, `list_verdicts` and `get_verifier_config` return the same data.
+
+| Route | What |
+|---|---|
+| `GET /v1/verdicts/:id` | One rental: `:id` is an Attesta job id (`job_…`, once the job is registered on the verifier) or the registry job key (`0x…`). Returns its status, GPU, the provider's and buyer's commit and reveal status with transaction hashes, and `result`: `verdict` (`Match`, `Mismatch` or `Insufficient Evidence`), the result per field, flags and `tx_hash` of the finalizing transaction (`null` until finalized). |
+| `GET /v1/verdicts?limit=&provider=&gpu=` | Finalized verdicts, newest first. `provider` is the node agent address, `gpu` a product such as `H100`; `limit` 1 to 100 (default 20). |
+| `GET /v1/verifier/config` | Validator seats, fees in ATTESTA, the subsidy rate and how it splits the base fee, the subsidy vault balance, marketplaces registered and the commit/reveal windows. |

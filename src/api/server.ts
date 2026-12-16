@@ -16,6 +16,7 @@ import { forbidden, isAddress, notFound, sameAddr, utcMs } from '../lib/util.ts'
 import { LINK_COLL, linkView, type LinkRecord, type VerifierLink } from '../verifierLink/link.ts';
 import { LOCKED } from '../config.ts';
 import { publicConfig } from './publicConfig.ts';
+import { getVerdict, listVerdicts, resolveJobKey, verdictReads, verifierConfig } from '../verifierLink/verdicts.ts';
 
 interface Ctx {
   req: IncomingMessage;
@@ -125,6 +126,10 @@ export function buildApi(m: Market, fakeBull?: FakeBull, x402?: X402Routes, x402
   });
   // public chain, contract and product parameters (src/api/publicConfig.ts); no secrets
   add('GET', '/v1/config', () => publicConfig(m.d.cfg));
+  // the onchain verifier's public record (AttestaRegistry, read-only): verdicts and its seats, fees and subsidy
+  add('GET', '/v1/verifier/config', async () => verifierConfig(verdictReads(m, LOCKED.chainId)), { limited: true });
+  add('GET', '/v1/verdicts', async ({ query: q }) => listVerdicts(verdictReads(m, LOCKED.chainId), { ...(q.has('limit') ? { limit: Number(q.get('limit')) } : {}), ...(q.get('provider') ? { provider: q.get('provider')! } : {}), ...(q.get('gpu') ? { gpu: q.get('gpu')! } : {}) }), { limited: true });
+  add('GET', '/v1/verdicts/:id', async ({ params }) => getVerdict(verdictReads(m, LOCKED.chainId), resolveJobKey(m.d.store, params.id!)), { limited: true });
   add('GET', '/v1/skus', () => ({ skus: m.skus() }));
   add('GET', '/v1/offers', ({ query: q }) => ({
     offers: m.offers({ sku: s(q.get('sku')) as any, gpus: n(q.get('gpus')), region: s(q.get('region')), trust_class: s(q.get('trust_class')) as any, max_usd_per_hour: s(q.get('max_usd_per_hour')), limit: limit(q.get('limit')) } as any),
