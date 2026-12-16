@@ -76,6 +76,19 @@ jobs:
       - run: npm --prefix indexer run typecheck
       # remaining high advisory: @graphql-tools/utils via Ponder's graphql-yoga; GraphQL is not mounted
       - run: npm audit --prefix indexer --omit=dev --audit-level=critical
+  elizaos-plugin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: integrations/elizaos-plugin/package-lock.json
+      - run: npm ci --prefix integrations/elizaos-plugin
+      - run: npm --prefix integrations/elizaos-plugin run typecheck
+      - run: npm --prefix integrations/elizaos-plugin test
+      - run: npm --prefix integrations/elizaos-plugin run build
   sanctions-list:
     # read-only, daily: the OFAC SDN list still downloads and parses (fails if OFAC changes the format)
     runs-on: ubuntu-latest
