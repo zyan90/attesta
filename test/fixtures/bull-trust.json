@@ -1,5 +1,5 @@
 {
-  "_note": "Snapshot of https://www.bull.family/api/v1/trust (fetched 2026-12-01T11:30:57.590Z), trimmed to the fields the pin check reads. Tests mutate copies of it; CI checks the live document.",
+  "_note": "Snapshot of https://www.bull.family/api/v1/trust (fetched 2026-12-01T11:30:57.590Z; sdk updated 2026-12-20 from https://api.timotheia.com/api/v1/trust after the rename to Timotheia), trimmed to the fields the pin check reads. Tests mutate copies of it; CI checks the live document.",
   "name": "Bull",
   "chains": [
     {
@@ -26,7 +26,7 @@
     }
   ],
   "sdk": {
-    "url": "https://www.bull.family/sdk/bull.mjs",
-    "sha256": "e6a8c83917b448a6064ff21009e0026d732298f1207fde1ea65f051ecebcf346"
+    "url": "https://api.timotheia.com/sdk/timotheia.mjs",
+    "sha256": "781bf69eb48c065fdf65e05286df35792cbe273a45e8b9dd36c3ee7340f303a7"
   }
 }

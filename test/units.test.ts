@@ -13,8 +13,9 @@ test('money: whole-unit strings <-> atomic, fee rounding up', () => {
   assert.equal(fromRaw(toRaw('0.000001')), '0.000001');
   assert.throws(() => toRaw('1.0000001'));
   assert.equal(fromRaw(bpsOf(toRaw('1'), 300)), '0.03');
-  assert.equal(fromRaw(bullFeeUsd(toRaw('1'))), '0.05', 'Bull min fee');
-  assert.equal(fromRaw(bullFeeUsd(toRaw('100000'))), '250', 'Bull max fee');
+  assert.equal(fromRaw(bullFeeUsd(toRaw('1'))), '0', 'Timotheia charges no stream fee (small stream)');
+  assert.equal(fromRaw(bullFeeUsd(toRaw('250'))), '0', 'Timotheia charges no stream fee (mid-size stream)');
+  assert.equal(fromRaw(bullFeeUsd(toRaw('100000'))), '0', 'Timotheia charges no stream fee (large stream)');
 });
 
 test('take rate is locked: 3% bonded/attested direct, 5% otherwise', () => {

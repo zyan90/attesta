@@ -701,7 +701,7 @@ export class Market {
       /** FLOPX price check of the price per GPU-hour (fee included); information here, block applies from the preview on */
       price_check: q.priceCheck ?? null,
       notes: [
-        'Bull protocol fee (0.5%, min $0.05, max $250 per stream) is paid by you in ETH on Robinhood Chain on top of the USDG amount, plus gas.',
+        'Timotheia charges no protocol fee on streams; you pay only network gas in ETH on Robinhood Chain.',
         `You fund one ${q.intervalSeconds / 60}-minute provider stream at a time; exposure never exceeds max_exposure_usdg.`,
       ],
     };
@@ -790,7 +790,7 @@ export class Market {
       priceCheck = await this.priceCheck(q.sku, perGpuHour(q.netPerHourUsdg, q.feePerHourUsdg, q.gpus), ps.mode, ps.tolerancePct, q.gpuInterface);
       const priceDenied = this.priceDenial(priceCheck);
       if (priceDenied) denials.push(priceDenied);
-      summary = `${req.action === 'launch' ? 'Launch' : 'Reserve'} ${q.gpus}x ${q.sku} (${q.trustClass}) for ${q.plannedIntervals} x ${q.intervalSeconds / 60} min: up to ${q.lineItems.totalUsdg} USDG (provider ${q.lineItems.providerNetUsdg} + Attesta fee ${q.lineItems.attestaFeeUsdg}), plus about $${q.lineItems.bullFeeEstimateUsd} Bull fees in ETH. At most ${q.maxExposureUsdg} USDG is at risk at any time.`;
+      summary = `${req.action === 'launch' ? 'Launch' : 'Reserve'} ${q.gpus}x ${q.sku} (${q.trustClass}) for ${q.plannedIntervals} x ${q.intervalSeconds / 60} min: up to ${q.lineItems.totalUsdg} USDG (provider ${q.lineItems.providerNetUsdg} + Attesta fee ${q.lineItems.attestaFeeUsdg}), plus network gas in ETH (Timotheia charges no stream fee). At most ${q.maxExposureUsdg} USDG is at risk at any time.`;
       context = { action: req.action, quote: q };
     } else {
       if (!req.job_id) throw bad('job_required', 'job_id is required');
@@ -1063,7 +1063,7 @@ export class Market {
       this.d.obs?.gauge('attesta_indexer_lag_seconds', Number.isFinite(lag) ? lag : -1);
       if (lag > this.d.cfg.indexerMaxLagSeconds) throw new AppError(503, 'indexer_lagging', `the stream index is ${Number.isFinite(lag) ? `${Math.round(lag)} s` : 'too far'} behind the chain (max ${this.d.cfg.indexerMaxLagSeconds} s); retry shortly`);
       const indexed = await this.d.index.stream(body.stream_id);
-      if (!indexed) throw bad('stream_not_found', `no stream ${body.stream_id} on the pinned Bull Streams contract (${LOCKED.bull.stream}) yet; retry once the transaction is mined`);
+      if (!indexed) throw bad('stream_not_found', `no stream ${body.stream_id} on the pinned Timotheia Streams contract (${LOCKED.bull.stream}) yet; retry once the transaction is mined`);
       const onchain: BullStream = asBullStream(indexed);
       const problem = verifyFundedStream(onchain, { payer: job.buyer, payee: s.payee, arbiter: this.d.executor.address, amountUsdg: s.amountUsdg, durationSeconds: s.durationSeconds });
       if (problem) throw bad('stream_mismatch', `stream ${body.stream_id} does not match: ${problem}`);
@@ -1554,7 +1554,7 @@ export class Market {
       s.status = status;
     }
     job.reconciledAt = this.now;
-    if (grew > 0n) this.issueCredit(job, grew, 'vested after provisioning failed (reconciled with Bull)');
+    if (grew > 0n) this.issueCredit(job, grew, 'vested after provisioning failed (reconciled with Timotheia)');
     if (changed) this.writeReceipt(job, states);
     this.d.store.put(C.jobs, job);
   }
@@ -1632,7 +1632,7 @@ export class Market {
       s.pauseTriedAt = this.now;
       const tx = await this.d.executor.pause(s.streamId);
       // 'noop': Bull gave no pause transaction for a stream it reports as vesting, so nothing was sent
-      if (tx === 'noop') throw new Error(`nothing was sent: Bull returned no pause transaction for stream ${s.streamId} while it is still vesting (executor returned 'noop')`);
+      if (tx === 'noop') throw new Error(`nothing was sent: Timotheia returned no pause transaction for stream ${s.streamId} while it is still vesting (executor returned 'noop')`);
       s.status = 'paused';
       this.d.store.audit('executor', 'stream.pause', job.id, { stream: s.streamId, why, tx });
     } catch (e) {
@@ -1742,7 +1742,7 @@ export class Market {
       bull: {
         chain: LOCKED.chain,
         streams_contract: LOCKED.bull.stream,
-        streams: funded.map((s) => ({ key: s.key, stream_id: s.streamId, tx_hashes: s.txHashes ?? [], payee: s.payee, deposit_usdg: s.amountUsdg, vested_usdg: s.vestedUsdg, status: s.status, bull_url: `https://www.bull.family/api/v1/streams/${s.streamId}?chain=${LOCKED.chain}` })),
+        streams: funded.map((s) => ({ key: s.key, stream_id: s.streamId, tx_hashes: s.txHashes ?? [], payee: s.payee, deposit_usdg: s.amountUsdg, vested_usdg: s.vestedUsdg, status: s.status, bull_url: `https://api.timotheia.com/api/v1/streams/${s.streamId}?chain=${LOCKED.chain}` })),
       },
       attestation: job.attestation ? { hash: job.attestation.hash, platform: job.attestation.platform, verified: job.attestation.verified, verified_at: utcMs(job.attestation.at), votes: job.attestVotes.map(voteView) } : null,
       // meter bodies stay exactly as signed (Unix seconds, UTC); start/end here are ISO UTC

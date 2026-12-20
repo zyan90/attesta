@@ -95,11 +95,11 @@ test('create: asks Bull for payer = payout, payee = treasury, arbiter = executor
   assert.match(calls[0]!.url, /\/api\/v1\/templates$/);
   assert.equal(calls[0]!.method, 'POST');
   assert.deepEqual(calls[0]!.body, { template: 'performance_bond', chain: 'robinhood', payer: PAYOUT, payee: TREASURY, arbiter: EXECUTOR, asset: 'usdg', amount: '10', terms: 'Attesta account-level bond for resold Akash capacity', expiryHours: 200 });
-  assert.match(out, /Verified Bull's two unsigned transactions/);
+  assert.match(out, /Verified Timotheia's two unsigned transactions/);
   assert.match(out, /eth_requestAccounts/);
   assert.match(out, /eth_sendTransaction/);
   assert.match(out, new RegExp(AGREEMENT_CREATED_TOPIC));
-  assert.match(out, /https:\/\/www\.bull\.family\/agreement\//);
+  assert.match(out, /https:\/\/timotheia\.com\/agreement\//);
 });
 
 test('create: fails closed on every unexpected field', async () => {
@@ -184,7 +184,7 @@ test('the browser snippet stops for another account, else sends approve then cre
   assert.equal(ok.sent[1].to, LOCKED.bull.agreement);
   assert.equal(ok.sent[1].value, '0x' + FEE.toString(16));
   assert.match(ok.logs, /agreement id:\s+42/);
-  assert.match(ok.logs, /https:\/\/www\.bull\.family\/agreement\/42/);
+  assert.match(ok.logs, /https:\/\/timotheia\.com\/agreement\/42/);
   assert.match(ok.logs, /0xhash1[\s\S]*0xhash2/);
 });
 
@@ -224,7 +224,7 @@ test('check: FAIL with every reason', async () => {
   stubFetch(() => ({ error: 'not found' }), 404);
   const nf = await run(CHECK);
   assert.equal(nf.code, 1);
-  assert.match(nf.out, /^FAIL\s+agreement 7: Bull GET/);
+  assert.match(nf.out, /^FAIL\s+agreement 7: Timotheia GET/);
 });
 
 test('the script never touches keys, signing or sending', () => {

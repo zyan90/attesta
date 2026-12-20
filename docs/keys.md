@@ -4,7 +4,7 @@ All times are UTC. Two Attesta wallets sign transactions in live mode. Neither e
 
 | Role | Setting | Signs | Must never be |
 |---|---|---|---|
-| Executor (stream arbiter) | `EXECUTOR_SIGNER` | `pause(id)` / `resume(id)` on the pinned Bull Streams contract, value 0; empty 0-value self-transfers that fill a nonce gap after a crash | the treasury, a verifier seat, the facilitator |
+| Executor (stream arbiter) | `EXECUTOR_SIGNER` | `pause(id)` / `resume(id)` on the pinned Timotheia Streams contract, value 0; empty 0-value self-transfers that fill a nonce gap after a crash | the treasury, a verifier seat, the facilitator |
 | x402 facilitator (gas only) | `X402_FACILITATOR_SIGNER` | `settle` on the x402 Permit2 proxy `0x402085c248EeA27D92E8b30b2C58ed07f9E20001`, value 0 | the executor, the treasury |
 
 The keys live in a vault, and Attesta only sends it the transaction to sign. Before any vault call, Attesta's
@@ -49,7 +49,7 @@ repository, `.env.example` or a chat.
    Executor (`attesta-executor-api`):
    ```json
    {
-     "policyName": "attesta executor: pause/resume on the pinned Bull Streams contract only",
+     "policyName": "attesta executor: pause/resume on the pinned Timotheia Streams contract only",
      "effect": "EFFECT_ALLOW",
      "condition": "eth.tx.chain_id == 4663 && eth.tx.value == 0 && (eth.tx.to == '0x80ad26c36aacfc4b846b8b81aa2c7acc762f9e39' || eth.tx.to == '<executor account, for nonce-gap fillers>')"
    }
@@ -63,9 +63,9 @@ repository, `.env.example` or a chat.
    }
    ```
    Scope each policy to its API user (`consensus` in the Turnkey console), and keep the root user out of
-   day-to-day signing. If you upload the Bull Streams ABI to Turnkey, you can also restrict the function
+   day-to-day signing. If you upload the Timotheia Streams ABI to Turnkey, you can also restrict the function
    (`eth.tx.function_name == 'pause' || eth.tx.function_name == 'resume'`); Attesta already checks it.
-5. **Repinned Bull contracts.** If the Bull contracts are repinned (a product decision), update the executor
+5. **Repinned Timotheia contracts.** If the Timotheia contracts are repinned (a product decision), update the executor
    policy's contract address in the same change.
 
 ## AWS KMS (alternate)

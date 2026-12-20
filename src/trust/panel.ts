@@ -12,7 +12,7 @@ import { checkVote, signVote, type VoteRequest } from './verdict.ts';
 export type SeatLabel = 'attesta' | 'independent';
 
 export const PANEL_DISCLOSURE =
-  'One of three verifier seats is operated by Attesta. A separate Attesta executor wallet relays panel decisions to Bull (pause/resume only) and does not vote.';
+  'One of three verifier seats is operated by Attesta. A separate Attesta executor wallet relays panel decisions to Timotheia (pause/resume only) and does not vote.';
 
 export interface Decision {
   votes: Vote[];

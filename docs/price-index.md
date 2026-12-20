@@ -24,7 +24,7 @@ Stored per wallet with the spend policy (`PUT /v1/policy`, MCP `set_policy`):
 
 `price_tolerance_pct` (0 to 100) is how far above the index still counts as fair. Moving towards `block` or lowering the tolerance applies at once; the reverse needs a fresh wallet signature (`isTightening` in `src/domain/policy.ts`).
 
-Quotes are unauthenticated, so a quote only carries the result; `block` applies from the preview on, where the wallet is known. The pre-funding check runs in `launchLocked` before the node is taken or any Bull stream is prepared, so a block leaves nothing half done.
+Quotes are unauthenticated, so a quote only carries the result; `block` applies from the preview on, where the wallet is known. The pre-funding check runs in `launchLocked` before the node is taken or any Timotheia stream is prepared, so a block leaves nothing half done.
 
 `FLOPX_MODE=off` turns the check off for everyone (`skipped`); quotes and launches work as before.
 

@@ -91,7 +91,7 @@ const wordInt = (data: string, i: number) => BigInt('0x' + (word(data, i) || '0'
 
 export function verifyCreateStream(res: CreateStreamRes, req: CreateStreamReq): void {
   const fail = (m: string) => {
-    throw new AppError(502, 'bull_safe_send_failed', `Bull createStream response failed safe-send check: ${m}`);
+    throw new AppError(502, 'bull_safe_send_failed', `Timotheia createStream response failed safe-send check: ${m}`);
   };
   const amountRaw = toRaw(req.amountUsdg);
   if (BigInt(res.amountRaw) !== amountRaw) fail('amountRaw mismatch');
@@ -173,7 +173,7 @@ export class HttpBull implements BullClient {
       signal: AbortSignal.timeout(20_000),
     });
     const text = await res.text();
-    if (!res.ok) throw new AppError(502, 'bull_error', `Bull ${method} ${path} -> ${res.status}: ${text.slice(0, 300)}`);
+    if (!res.ok) throw new AppError(502, 'bull_error', `Timotheia ${method} ${path} -> ${res.status}: ${text.slice(0, 300)}`);
     return JSON.parse(text) as T;
   }
   async createStream(req: CreateStreamReq): Promise<CreateStreamRes> {

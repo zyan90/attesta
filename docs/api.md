@@ -44,7 +44,7 @@ The public chain, contract and product parameters, read from the pins and config
 | `tiers` | trust classes a buyer can book now (`confidential` only with `CONFIDENTIAL_CLASS_ENABLED`), each with Attesta's fee |
 | `caps.interval_seconds` | `INTERVAL_SECONDS` (default 900) |
 | `caps.min_job_usdg` | `MIN_JOB_USDG` (2 on the live API; 10 if unset) |
-| `caps.max_job_usdg` | `LOCKED.maxJobUsdg` (until Bull is audited) |
+| `caps.max_job_usdg` | `LOCKED.maxJobUsdg` (until Timotheia is audited) |
 | `panel` | the verifier quorum: `threshold` of `size` signed votes release an interval |
 
 Values are public; the RPC is the network's public endpoint, never the operator's own.

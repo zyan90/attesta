@@ -102,7 +102,7 @@ jobs:
       - name: OFAC SDN wallet list
         run: node scripts/sanctions/update-list.ts
   bull-pins:
-    # read-only: GET https://www.bull.family/api/v1/trust; fails if LOCKED.bull addresses or sdkSha256
+    # read-only: GET https://api.timotheia.com/api/v1/trust; fails if LOCKED.bull addresses or sdkSha256
     # differ. No secrets are set or printed in this job.
     runs-on: ubuntu-latest
     steps:

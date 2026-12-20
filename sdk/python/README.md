@@ -32,7 +32,7 @@ with Client("https://api.attestagpu.xyz") as c:
     quote = c.quotes.create(sku="H100", gpus=1, trust_class="bonded_attested", hours=6)
     preview = c.spend.preview(action="launch", quote_id=quote.quote_id)   # mandatory
     job = c.jobs.launch(preview_id=preview.preview_id, quote_id=quote.quote_id, image="pytorch/pytorch:latest")
-    for action in job.next_actions:            # unsigned Bull transactions: sign + send with your wallet,
+    for action in job.next_actions:            # unsigned Timotheia transactions: sign + send with your wallet,
         ...                                    # then c.jobs.funded(job.id, action.stream_key, stream_id)
 ```
 

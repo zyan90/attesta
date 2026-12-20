@@ -8,7 +8,7 @@
 //
 // Create mode builds payer = payout, payee = treasury, arbiter = executor and fails closed unless the
 // response passes the safe-send check below. Check mode runs the same checks as Market.attachBond
-// against Bull's GET /api/v1/agreements/{id}. BULL_API_BASE overrides https://www.bull.family.
+// against Bull's GET /api/v1/agreements/{id}. BULL_API_BASE overrides https://api.timotheia.com.
 import { fileURLToPath } from 'node:url';
 import { decodeFunctionData, toFunctionSignature, type Abi, type AbiFunction } from 'viem';
 import { LOCKED } from '../src/config.ts';
@@ -80,7 +80,7 @@ const word = (data: string, i: number) => data.slice(10 + i * 64, 10 + (i + 1) *
  */
 export function verifyCreateBond(raw: unknown, req: CreateBondReq, nowS: number): VerifiedBond {
   const fail = (m: string): never => {
-    throw new Error(`Bull bond response failed safe-send check: ${m}`);
+    throw new Error(`Timotheia bond response failed safe-send check: ${m}`);
   };
   const steps = (raw as { steps?: unknown })?.steps;
   if (!Array.isArray(steps) || steps.length !== 2) fail('expected exactly two steps (approve, createAgreement)');
@@ -191,7 +191,7 @@ export function browserSnippet(v: VerifiedBond, payout: string): string {
   console.log('approve tx:         ' + approveHash);
   console.log('createAgreement tx: ' + createHash);
   console.log('agreement id:       ' + id + '   (AKASH_BOND_AGREEMENT_ID)');
-  console.log('https://www.bull.family/agreement/' + id);
+  console.log('https://timotheia.com/agreement/' + id);
 })();`;
 }
 
@@ -224,7 +224,7 @@ export async function main(argv: string[], log: (s: string) => void = console.lo
   const payout = str(args, 'payout');
   const treasury = str(args, 'treasury');
   const executor = str(args, 'executor') || DEFAULT_EXECUTOR;
-  const bull = new HttpBull(process.env.BULL_API_BASE || 'https://www.bull.family');
+  const bull = new HttpBull(process.env.BULL_API_BASE || 'https://api.timotheia.com');
   const bad = addressProblems({ payout, treasury, executor });
 
   if (args.check !== undefined) {
@@ -271,11 +271,11 @@ export async function main(argv: string[], log: (s: string) => void = console.lo
     return 1;
   }
   const mins = Math.max(0, Math.floor((v.quoteExpiry - nowS()) / 60));
-  log(`Verified Bull's two unsigned transactions (chain ${LOCKED.chainId}, from ${payout}):
+  log(`Verified Timotheia's two unsigned transactions (chain ${LOCKED.chainId}, from ${payout}):
   1. approve ${amount} USDG to the Agreements contract ${LOCKED.bull.agreement}
   2. createAgreement: ${amount} USDG bond, payee ${treasury}, attest by ${executor},
-     expires ${new Date(v.expiry * 1000).toISOString()}, Bull fee ${v.feeWei} wei
-Send them within ${mins} minutes (Bull's fee quote expires ${new Date(v.quoteExpiry * 1000).toISOString()}).
+     expires ${new Date(v.expiry * 1000).toISOString()}, Timotheia fee ${v.feeWei} wei
+Send them within ${mins} minutes (Timotheia's fee quote expires ${new Date(v.quoteExpiry * 1000).toISOString()}).
 Open any page in the browser that has the payout wallet, open the console, paste the snippet below and press Enter.
 Afterwards: npm run akash:bond -- --check <agreementId> --treasury ${treasury} --payout ${payout}
 

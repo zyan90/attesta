@@ -62,7 +62,7 @@ Start: node src/worker-main.ts (railway.worker.toml). Public domain: **no** (pri
 | `BLOCKED_COUNTRIES` | ISO codes from counsel, e.g. KP,IR,SY,CU |
 | `TURNKEY_API_PUBLIC_KEY`, `TURNKEY_API_PRIVATE_KEY` 🔒 | for `turnkey:` signers (or `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` 🔒 for `aws-kms:`), docs/keys.md |
 
-### `attesta-indexer`: Ponder index of the pinned Bull contracts
+### `attesta-indexer`: Ponder index of the pinned Timotheia contracts
 
 Start: Dockerfile.indexer (railway.indexer.toml). Public domain: **no** (private network only).
 
@@ -206,7 +206,7 @@ production: with any other value Attesta sells H100 and H200 only, exactly as be
 
 ## Akash bond (`AKASH_BOND_AGREEMENT_ID`)
 
-Akash capacity is resold under one account-level Bull performance bond, paid from `AKASH_PAYOUT_ADDRESS`.
+Akash capacity is resold under one account-level Timotheia performance bond, paid from `AKASH_PAYOUT_ADDRESS`.
 `npm run akash:bond` prepares and checks it. It runs on any computer with the repo checked out, needs no
 Railway variables, and never holds, reads or prints a private key, signs or sends anything.
 
@@ -217,7 +217,7 @@ Railway variables, and never holds, reads or prints a private key, signs or send
    ```
 
    `--executor` defaults to 0x6498389AE5307bFd386c81B981893389D53c37f2. The three addresses must be
-   different, and `--expiry-hours` must be at least 200. The script asks Bull for an unsigned
+   different, and `--expiry-hours` must be at least 200. The script asks Timotheia for an unsigned
    `performance_bond` (payer = payout, payee = treasury, arbiter = executor) and refuses to print anything
    unless:
    - both steps are on chain 4663 and sent from the payout address
@@ -225,21 +225,21 @@ Railway variables, and never holds, reads or prints a private key, signs or send
    - `createAgreement` (0x8952f925) goes to the pinned Agreements contract and decodes to the treasury,
      USDG, the exact amount, an expiry about `--expiry-hours` from now, and one attest condition by the
      executor
-   - the ETH value is exactly Bull's fee, at most 0.02 ETH
+   - the ETH value is exactly Timotheia's fee, at most 0.02 ETH
 2. In a browser where the payout wallet is installed, open the console on any page, paste the printed
-   snippet and press Enter, within the hour Bull's fee quote is valid. The snippet:
+   snippet and press Enter, within the hour Timotheia's fee quote is valid. The snippet:
    - stops unless the connected account is the payout address
    - switches to chain 4663
    - sends the approve, then `createAgreement`, waiting for each receipt
    - prints the agreement id from the `AgreementCreated` log, the two transaction hashes, and the
-     https://www.bull.family/agreement/<id> link
+     https://timotheia.com/agreement/<id> link
 3. Check it, then set `AKASH_BOND_AGREEMENT_ID` to the id:
 
    ```
    npm run akash:bond -- --check <agreementId> --treasury <TREASURY_ADDRESS> --payout <AKASH_PAYOUT_ADDRESS> [--min-amount <USDG>]
    ```
 
-   This runs the API's bond checks against Bull's `GET /api/v1/agreements/{id}` and prints PASS or FAIL
+   This runs the API's bond checks against Timotheia's `GET /api/v1/agreements/{id}` and prints PASS or FAIL
    with the reasons. It checks that:
    - the payer is the payout address and the payee is the treasury
    - the asset is USDG and the amount is at least `--min-amount` (default 0)
@@ -250,5 +250,5 @@ Railway variables, and never holds, reads or prints a private key, signs or send
 ## Before going live
 
 Run `npm run preflight` with the production variables (for example `railway run npm run preflight`, or
-`railway ssh -- npm run preflight`). It exits non-zero on any blocker: pins drifted from Bull's
+`railway ssh -- npm run preflight`). It exits non-zero on any blocker: pins drifted from Timotheia's
 `/api/v1/trust`, a verifier seat down, the indexer lagging, missing screening, geo or storage settings.

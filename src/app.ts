@@ -91,7 +91,7 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
   const cfg: Config = { ...base, ...opts.cfg, akash: { ...base.akash, ...opts.cfg?.akash }, x402: { ...base.x402, ...opts.cfg?.x402 }, verifierLink: { ...base.verifierLink, ...opts.cfg?.verifierLink }, flopx: { ...base.flopx, ...opts.cfg?.flopx } } as Config;
   const clock = opts.clock ?? systemClock;
   if (NETWORK.testnet) {
-    if (cfg.bullMode === 'http') throw new Error('Bull has no Robinhood testnet deployment: use BULL_MODE=fake on CHAIN_NETWORK=robinhood-testnet (Bull is tested on mainnet with small amounts)');
+    if (cfg.bullMode === 'http') throw new Error('Timotheia has no Robinhood testnet deployment: use BULL_MODE=fake on CHAIN_NETWORK=robinhood-testnet (Timotheia is tested on mainnet with small amounts)');
     if (cfg.x402.mode === 'http' && !isAddress(NETWORK.usdg)) throw new Error('CHAIN_NETWORK=robinhood-testnet needs USDG_ADDRESS (deploy one with scripts/testnet/deploy-test-usdg.ts)');
   }
   // ---- live-safety checks: all before the database is opened, and no message ever contains a key
@@ -119,7 +119,7 @@ export function createApp(opts: { cfg?: CfgOverride; clock?: Clock; dbPath?: str
   // browsers: an explicit allowlist in live modes, never a wildcard
   if ((httpBull || httpX402) && cfg.corsOrigins.includes('*')) throw new Error(`CORS_ORIGINS=* is not allowed with ${httpBull ? 'BULL_MODE' : 'X402_MODE'}=http: list the exact browser origins`);
   // stream funding is confirmed from the chain index, never from Bull's HTTP view
-  if (httpBull && !cfg.indexerUrl) throw new Error('BULL_MODE=http requires INDEXER_URL (the Ponder indexer of the pinned Bull contracts)');
+  if (httpBull && !cfg.indexerUrl) throw new Error('BULL_MODE=http requires INDEXER_URL (the Ponder indexer of the pinned Timotheia contracts)');
   // money state lives in Postgres: SQLite is for local runs and tests only
   if ((httpBull || httpX402) && !cfg.databaseUrl) throw new Error(`${httpBull ? 'BULL_MODE' : 'X402_MODE'}=http requires DATABASE_URL (Postgres); SQLite is for local runs and tests only`);
   // compliance gates for live money: an unspoofable country and an operator geo policy (wallet screening:

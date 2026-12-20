@@ -7,7 +7,7 @@
     quote = client.quotes.create(sku="H100", gpus=1, trust_class="bonded_attested", hours=6)
     preview = client.spend.preview(action="launch", quote_id=quote.quote_id)
     job = client.jobs.launch(preview_id=preview.preview_id, quote_id=quote.quote_id)
-    # job.next_actions holds the unsigned Bull transactions to sign and send from the wallet
+    # job.next_actions holds the unsigned Timotheia transactions to sign and send from the wallet
 
 The SDK never sends a blockchain transaction. `AsyncClient` has the same methods as coroutines.
 """

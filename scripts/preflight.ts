@@ -1,7 +1,7 @@
 // Go-live preflight: run with the exact env you will deploy with. Read-only; sends nothing.
 //   npm run preflight                       exit code 1 if anything blocks a live start
 //   node scripts/preflight.ts --pins        only the Bull pin check (CI): LOCKED.bull addresses and
-//                                           sdkSha256 against https://www.bull.family/api/v1/trust
+//                                           sdkSha256 against https://api.timotheia.com/api/v1/trust
 //   ... --pins --trust-file <path>          the same check against a saved trust document (tests)
 //   npm run preflight -- --railway [--service attesta|attesta-worker|attesta-indexer|verifier-0]
 //                                           required Railway variables per service (names only)
@@ -58,15 +58,15 @@ async function pinChecks() {
   try {
     const t: any = await readTrust();
     const p = trustPinDrift(t);
-    if (!p.chainListed) add('FAIL', 'Bull contract pins', `chain ${LOCKED.chainId} is not listed in ${src}`);
+    if (!p.chainListed) add('FAIL', 'Timotheia contract pins', `chain ${LOCKED.chainId} is not listed in ${src}`);
     else if (p.drift.length) {
-      for (const d of p.drift) add('FAIL', 'Bull contract pins', `${d.contract}: pinned ${d.pinned}, Bull now lists ${d.current ?? 'nothing'}${d.pinnedIsPrevious ? ' (pinned address is listed as a PREVIOUS deployment: Bull redeployed)' : ''} — a product decision, pins are never changed silently`);
-    } else add('PASS', 'Bull contract pins', `escrow, agreement, stream match ${src}`);
+      for (const d of p.drift) add('FAIL', 'Timotheia contract pins', `${d.contract}: pinned ${d.pinned}, Timotheia now lists ${d.current ?? 'nothing'}${d.pinnedIsPrevious ? ' (pinned address is listed as a PREVIOUS deployment: Timotheia redeployed)' : ''} — a product decision, pins are never changed silently`);
+    } else add('PASS', 'Timotheia contract pins', `escrow, agreement, stream match ${src}`);
     // Attesta never runs Bull's SDK (it uses the REST API and checks every transaction against the pinned
     // contracts itself), so an SDK change is a warning to review, not a blocker; a contract change still is
-    add(p.sdkMatches ? 'PASS' : 'WARN', 'Bull SDK hash', p.sdkMatches ? `${LOCKED.bull.sdkSha256.slice(0, 12)}… matches` : `Bull serves ${String(t.sdk?.sha256 ?? 'no hash').slice(0, 64)}, pinned ${LOCKED.bull.sdkSha256}: Attesta does not run the SDK; review the change and repin when convenient`);
+    add(p.sdkMatches ? 'PASS' : 'WARN', 'Timotheia SDK hash', p.sdkMatches ? `${LOCKED.bull.sdkSha256.slice(0, 12)}… matches` : `Timotheia serves ${String(t.sdk?.sha256 ?? 'no hash').slice(0, 64)}, pinned ${LOCKED.bull.sdkSha256}: Attesta does not run the SDK; review the change and repin when convenient`);
   } catch (e) {
-    add('FAIL', 'Bull contract pins', `could not read ${src}: ${(e as Error).message.split(String.fromCharCode(10))[0]}`);
+    add('FAIL', 'Timotheia contract pins', `could not read ${src}: ${(e as Error).message.split(String.fromCharCode(10))[0]}`);
   }
 }
 
@@ -249,7 +249,7 @@ for (const [role, addr] of entries.filter(([r]) => r === 'executor' || r === 'pr
 // ---------------------------------------------------------------- Bull
 // Bull has no testnet deployment: a testnet run uses BULL_MODE=fake, and the (mainnet) pins are checked
 // daily by CI (preflight --pins), so there is nothing on this network to compare them with.
-if (NETWORK.testnet && cfg.bullMode !== 'http') add('SKIP', 'Bull contract pins', `Bull has no ${NETWORK.name} deployment (BULL_MODE=fake); the mainnet pins are checked daily by CI`);
+if (NETWORK.testnet && cfg.bullMode !== 'http') add('SKIP', 'Timotheia contract pins', `Timotheia has no ${NETWORK.name} deployment (BULL_MODE=fake); the mainnet pins are checked daily by CI`);
 else await pinChecks();
 
 // stream index (Ponder): must follow exactly the pinned chain and contracts, and keep up with the chain
@@ -267,20 +267,20 @@ if (cfg.indexerUrl) {
 } else add(live.bull ? 'FAIL' : 'SKIP', 'indexer', 'INDEXER_URL not set (required for BULL_MODE=http: funding is confirmed from the index)');
 
 if (live.bull) {
-  if (!NETWORK.bull) add('FAIL', 'Bull on this network', `Bull has no ${NETWORK.name} deployment`);
+  if (!NETWORK.bull) add('FAIL', 'Timotheia on this network', `Timotheia has no ${NETWORK.name} deployment`);
   try {
     const res = await fetch(`${cfg.bullApiBase}/api/v1/trust`, { signal: AbortSignal.timeout(20_000) });
     const t: any = await res.json();
-    add(t.audit?.status === 'none' ? 'WARN' : 'PASS', 'Bull audit status', `${t.audit?.status ?? 'unknown'} — keep the $${LOCKED.maxJobUsdg} job cap until audited`);
+    add(t.audit?.status === 'none' ? 'WARN' : 'PASS', 'Timotheia audit status', `${t.audit?.status ?? 'unknown'} — keep the $${LOCKED.maxJobUsdg} job cap until audited`);
     // a dry stream quote proves the API works for this deployment (nothing is sent)
     if (roles.executor && roles.treasury) {
       const bull = new HttpBull(cfg.bullApiBase, cfg.bullPartnerRef);
       // Bull refuses the burn address as payee; a throwaway address is fine (nothing is signed or sent)
       await bull.createStream({ payer: roles.treasury, payee: privateKeyToAccount(generatePrivateKey()).address, arbiter: roles.executor, amountUsdg: '1', durationSeconds: cfg.intervalSeconds });
-      add('PASS', 'Bull stream quote + safe-send check', 'POST /api/v1/streams verified against pinned contracts');
+      add('PASS', 'Timotheia stream quote + safe-send check', 'POST /api/v1/streams verified against pinned contracts');
     }
   } catch (e) {
-    add('FAIL', 'Bull API', (e as Error).message.split('\n')[0]!);
+    add('FAIL', 'Timotheia API', (e as Error).message.split('\n')[0]!);
   }
 }
 
@@ -288,7 +288,7 @@ if (live.bull) {
 if (TEST_SKU_ENABLED) add('WARN', 'test GPU', 'test GPU RTX4090 enabled (ENABLE_TEST_SKU=1): it is listed and sold next to H100/H200; unset it for production');
 if (live.akash) {
   add(cfg.akash.actUsd ? 'PASS' : 'FAIL', 'AKASH_ACT_USD', cfg.akash.actUsd ? `${cfg.akash.actUsd} USD per ACT — confirm against Akash before going live` : 'missing');
-  add(cfg.akash.bondAgreementId ? 'PASS' : 'FAIL', 'Akash account-level bond', cfg.akash.bondAgreementId || 'AKASH_BOND_AGREEMENT_ID missing (Bull performance_bond from AKASH_PAYOUT_ADDRESS)');
+  add(cfg.akash.bondAgreementId ? 'PASS' : 'FAIL', 'Akash account-level bond', cfg.akash.bondAgreementId || 'AKASH_BOND_AGREEMENT_ID missing (Timotheia performance_bond from AKASH_PAYOUT_ADDRESS)');
   try {
     const ak = new HttpAkash(cfg.akash.apiBase, cfg.akash.apiKey);
     await ak.call('GET', '/v1/deployments');

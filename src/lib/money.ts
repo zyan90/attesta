@@ -33,12 +33,15 @@ export function bpsOf(raw: Raw, bps: number): Raw {
   return (raw * BigInt(bps) + 9_999n) / 10_000n;
 }
 
-/** Bull protocol fee in USD: 0.5% of value, min $0.05, max $250 (paid by payer in ETH on top). */
-export function bullFeeUsd(valueRaw: Raw): Raw {
-  const fee = (valueRaw * 50n) / 10_000n;
-  const min = toRaw('0.05');
-  const max = toRaw('250');
-  return fee < min ? min : fee > max ? max : fee;
+/**
+ * Timotheia (formerly Bull) protocol fee in USD for a stream of `valueRaw`: always 0. Timotheia
+ * charges no protocol fee on streams (network gas only), verified 2026-12-20 against
+ * https://api.timotheia.com/api/v1 (fees: 0% on every chain; a dry-run POST /api/v1/streams on
+ * robinhood returned feeWei 0). The name and signature stay so callers and API keys are unchanged;
+ * the safe-send check still requires the ETH value to equal whatever fee Timotheia quotes.
+ */
+export function bullFeeUsd(_valueRaw: Raw): Raw {
+  return 0n;
 }
 
 /** Price of `seconds` of compute at `perHourRaw`, rounded up to the atomic unit. */

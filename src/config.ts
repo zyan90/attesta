@@ -75,7 +75,11 @@ export const LOCKED = {
     // agent links). Repinned 2026-12-06 (UTC): additions only (contract provenance checks, agreement events
     // and receipts, dry runs, idempotency keys); no existing line changed. Streams, createStream, approve,
     // cancel/pause, the stream events and the Robinhood contract pins are unchanged.
-    sdkSha256: 'e6a8c83917b448a6064ff21009e0026d732298f1207fde1ea65f051ecebcf346',
+    // Repinned 2026-12-20 (UTC): Bull is now Timotheia and serves the SDK at
+    // https://api.timotheia.com/sdk/timotheia.mjs. Diffed against the previous pin: the rename, the 0%
+    // protocol fee, generated chain tables (more chains), an idempotent-replay guard. The Robinhood v5
+    // escrow/agreement/stream addresses, createStream, approve and StreamCreated are unchanged.
+    sdkSha256: '781bf69eb48c065fdf65e05286df35792cbe273a45e8b9dd36c3ee7340f303a7',
     /** Superseded pins (2026-11-30 .. 2026-12-01). Not used for new streams; kept for audit. */
     previous: {
       escrow: '0xd961cA37e339E14e0D3478383a252E218fe7aa4a',
@@ -293,7 +297,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     indexerMaxLagSeconds: num(env.INDEXER_MAX_LAG_SECONDS, 30),
     publicBaseUrl: str(env.PUBLIC_BASE_URL, 'http://localhost:8787'),
     bullMode: mode('BULL_MODE', env.BULL_MODE, ['fake', 'http'], 'fake'),
-    bullApiBase: str(env.BULL_API_BASE, 'https://www.bull.family'),
+    bullApiBase: str(env.BULL_API_BASE, 'https://api.timotheia.com'),
     bullPartnerRef: str(env.BULL_PARTNER_REF, ''),
     rpcUrl: str(env.ROBINHOOD_RPC_URL, NETWORK.rpc),
     executorPrivateKey: str(env.EXECUTOR_PRIVATE_KEY, ''),
