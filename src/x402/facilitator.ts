@@ -1,6 +1,6 @@
 // Self-hosted x402 facilitator for "exact" + Permit2 on Robinhood Chain (DECISIONS O-03:
 // self-verify when the scheme allows it; no public facilitator serves eip155:4663 + USDG — Bull's
-// x402 facilitator only offers its "bull-agreement" escrow scheme on Base).
+// x402 facilitator only offers its "timotheia-agreement" escrow scheme on Base).
 //
 // Verification order follows scheme_exact_evm.md (Permit2, Phase 3); settlement calls the canonical
 // x402ExactPermit2Proxy.settle from a dedicated gas wallet (never the executor or treasury).

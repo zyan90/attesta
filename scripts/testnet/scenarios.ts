@@ -26,7 +26,7 @@ const PORT = Number(E.PORT || 18787);
 const URL_ = `http://127.0.0.1:${PORT}`;
 const SEAT_PORTS = [18080, 18081, 18082];
 const PRICE = '38.84'; // net USDG per GPU-hour: a 15-minute 1-GPU job is just above MIN_JOB_USDG=10 (3% fee)
-const report: Record<string, any> = { started_utc: new Date().toISOString(), network: 'robinhood-testnet (46630)', bull: 'fake (no Bull on testnet)', scenarios: {} };
+const report: Record<string, any> = { started_utc: new Date().toISOString(), network: 'robinhood-testnet (46630)', bull: 'fake (no Timotheia on testnet)', scenarios: {} };
 const t = () => new Date().toISOString().slice(11, 19);
 const log = (s: string) => console.log(`[run ${t()}] ${s}`);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -373,7 +373,7 @@ async function phaseHappy() {
     receipt_hash: r?.receipt_hash ?? null,
     votes: r ? { attest: (r.attestation?.votes ?? []).map((v: any) => `${v.seat}:${v.kind}`), interval0: (r.intervals?.[0]?.votes ?? []).map((v: any) => `${v.seat}:${v.kind}`) } : null,
     streams: r?.bull?.streams?.map((s: any) => ({ key: s.key, payee: s.payee, deposit: s.deposit_usdg, vested: s.vested_usdg, status: s.status })),
-    note: 'streams are simulated (fake Bull): balances are the simulated vesting, checked to 1e-6 USDG against the fee math',
+    note: 'streams are simulated (fake Timotheia): balances are the simulated vesting, checked to 1e-6 USDG against the fee math',
   });
   await stop('agent');
   await stop('api');

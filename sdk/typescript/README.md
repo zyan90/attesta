@@ -1,6 +1,6 @@
 # @attesta/sdk
 
-TypeScript client for the Attesta API: attested H100/H200 GPU time, paid in USDG on Robinhood Chain (chain 4663). Typed, no dependencies, ESM. Runs on Node 20+, browsers and edge runtimes. It never sends a blockchain transaction: launch, extend and close return unsigned Bull transactions for your wallet to sign.
+TypeScript client for the Attesta API: attested H100/H200 GPU time, paid in USDG on Robinhood Chain (chain 4663). Typed, no dependencies, ESM. Runs on Node 20+, browsers and edge runtimes. It never sends a blockchain transaction: launch, extend and close return unsigned Timotheia transactions for your wallet to sign.
 
 ## Install
 
@@ -33,7 +33,7 @@ await attesta.auth.login(ch.nonce, await account.signMessage({ message: ch.messa
 const quote = await attesta.quotes.create({ sku: 'H100', gpus: 1, trust_class: 'aggregated', hours: 6 });
 const preview = await attesta.spend.preview({ action: 'launch', quote_id: quote.quote_id }); // mandatory
 const job = await attesta.jobs.launch({ preview_id: preview.preview_id, quote_id: quote.quote_id });
-// job.next_actions: unsigned Bull transactions; sign and send them, then attesta.jobs.funded(...)
+// job.next_actions: unsigned Timotheia transactions; sign and send them, then attesta.jobs.funded(...)
 ```
 
 Pay per call with x402 (no account; USDG via Permit2, approved once). `maxUsdg` refuses to pay more than you expect:

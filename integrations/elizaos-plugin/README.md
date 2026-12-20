@@ -16,7 +16,7 @@ import { attestaPlugin } from '@attesta/plugin-elizaos';
 | `ATTESTA_GET_VERDICT` | no | One rental's verdict, from an Attesta job id (`job_…`) or a `0x` job key, with the provider's and buyer's report status and the finalizing transaction. |
 | `ATTESTA_LIST_VERDICTS` | no | Recent finalized verdicts, optionally for one GPU (`H100`, `H200`) or one provider node agent address. |
 | `ATTESTA_QUOTE` | no | A 60-second quote: GPU, count (1-8), hours, and optionally the trust class (`aggregated` by default). |
-| `ATTESTA_RENT` | yes | Two steps. `rent qt_…` returns a spend preview. `confirm pv_… qt_…` launches the job and returns the unsigned Bull transactions (a USDG approval and a stream) for the buyer's wallet to sign. The plugin never signs or moves funds. |
+| `ATTESTA_RENT` | yes | Two steps. `rent qt_…` returns a spend preview. `confirm pv_… qt_…` launches the job and returns the unsigned Timotheia transactions (a USDG approval and a stream) for the buyer's wallet to sign. The plugin never signs or moves funds. |
 
 Agents can pass structured fields in `message.content` (`sku`, `gpus`, `hours`, `trust_class`, `quote_id`, `preview_id`, `confirm`, `id`, `gpu`, `provider`, `limit`) instead of text.
 

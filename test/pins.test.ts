@@ -35,8 +35,8 @@ test('the saved trust fixture matches LOCKED (the pin check passes)', () => {
   assert.equal(trustPinDrift(fixture).sdkMatches, true);
   const r = pins(fixture);
   assert.equal(r.code, 0, r.out);
-  assert.match(r.out, /PASS\s+Bull contract pins/);
-  assert.match(r.out, /PASS\s+Bull SDK hash/);
+  assert.match(r.out, /PASS\s+Timotheia contract pins/);
+  assert.match(r.out, /PASS\s+Timotheia SDK hash/);
 });
 
 test('the pin check fails on a wrong fixture address', () => {
@@ -44,7 +44,7 @@ test('the pin check fails on a wrong fixture address', () => {
   doc.chains[0].contracts.stream = '0x1111111111111111111111111111111111111111';
   const r = pins(doc);
   assert.equal(r.code, 1, r.out);
-  assert.match(r.out, /FAIL\s+Bull contract pins\s+stream: pinned 0x80ad26c3/);
+  assert.match(r.out, /FAIL\s+Timotheia contract pins\s+stream: pinned 0x80ad26c3/);
   const agr = clone();
   agr.chains[0].contracts.agreement = '0x2222222222222222222222222222222222222222';
   assert.equal(pins(agr).code, 1);
@@ -56,8 +56,8 @@ test('an SDK-only change is a warning; a missing chain or an unreadable document
   sdk.sdk.sha256 = 'f'.repeat(64);
   const r = pins(sdk);
   assert.equal(r.code, 0, r.out);
-  assert.match(r.out, /WARN\s+Bull SDK hash\s+Bull serves f{64}/);
-  assert.match(r.out, /PASS\s+Bull contract pins/);
+  assert.match(r.out, /WARN\s+Timotheia SDK hash\s+Timotheia serves f{64}/);
+  assert.match(r.out, /PASS\s+Timotheia contract pins/);
   // a contract change on top still blocks
   const both = clone();
   both.sdk.sha256 = 'f'.repeat(64);
@@ -65,7 +65,7 @@ test('an SDK-only change is a warning; a missing chain or an unreadable document
   assert.equal(pins(both).code, 1);
   const nochain = clone();
   nochain.chains = [];
-  assert.match(pins(nochain).out, /FAIL\s+Bull contract pins\s+chain 4663 is not listed/);
+  assert.match(pins(nochain).out, /FAIL\s+Timotheia contract pins\s+chain 4663 is not listed/);
   const broken = pins('not json' as unknown);
   assert.equal(broken.code, 1);
 });

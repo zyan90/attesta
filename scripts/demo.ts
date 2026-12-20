@@ -15,7 +15,7 @@ try {
   console.log(q);
   say('spend preview (mandatory)');
   console.log(pv);
-  say(`launched ${job.id}: buyer signs ${job.next_actions.length} Bull stream transactions (fee + first interval)`);
+  say(`launched ${job.id}: buyer signs ${job.next_actions.length} Timotheia stream transactions (fee + first interval)`);
 
   await w.fund(job.id, job);
   let v: any = await p.attestJob(job.id);

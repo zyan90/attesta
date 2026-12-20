@@ -1,5 +1,5 @@
 // elizaOS plugin for Attesta: read onchain GPU verdicts from AttestaRegistry (through the Attesta API),
-// quote GPU time, and rent it. Renting never moves funds: it returns the unsigned Bull transactions for the
+// quote GPU time, and rent it. Renting never moves funds: it returns the unsigned Timotheia transactions for the
 // buyer's wallet, and it takes two steps, a spend preview and then an explicit "confirm".
 import type { Action, ActionResult, HandlerCallback, IAgentRuntime, Memory, Plugin, State } from '@elizaos/core';
 
@@ -171,7 +171,7 @@ export const quoteAction: Action = {
 export const rentAction: Action = {
   name: 'ATTESTA_RENT',
   similes: ['RENT_GPU', 'LAUNCH_GPU_JOB'],
-  description: 'Rent GPUs on Attesta from a quote (qt_...). Step 1 shows a spend preview; step 2, "confirm pv_... qt_...", launches the job and returns the unsigned Bull transactions for the buyer wallet to sign. Needs ATTESTA_API_KEY. Never moves funds itself.',
+  description: 'Rent GPUs on Attesta from a quote (qt_...). Step 1 shows a spend preview; step 2, "confirm pv_... qt_...", launches the job and returns the unsigned Timotheia transactions for the buyer wallet to sign. Needs ATTESTA_API_KEY. Never moves funds itself.',
   validate: async (rt, m) => Boolean(rt.getSetting('ATTESTA_API_KEY')) && parseRent(m).quote_id !== undefined,
   handler: async (rt, m, _s?: State, _o?: unknown, cb?: HandlerCallback) => {
     try {

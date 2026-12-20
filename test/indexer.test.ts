@@ -146,8 +146,8 @@ test('a pin mismatch fails preflight', async () => {
       child.on('close', (code) => ok({ code, text }));
     });
     assert.equal(out.code, 1, out.text);
-    assert.match(out.text, /FAIL\s+Bull contract pins\s+stream: pinned 0x80ad26c3/);
-    assert.match(out.text, /PREVIOUS deployment: Bull redeployed/);
+    assert.match(out.text, /FAIL\s+Timotheia contract pins\s+stream: pinned 0x80ad26c3/);
+    assert.match(out.text, /PREVIOUS deployment: Timotheia redeployed/);
   } finally {
     await p.close();
   }
