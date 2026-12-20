@@ -1,7 +1,7 @@
 ---
 name: attesta
 description: Verify GPU compute on Robinhood Chain and rent verified H100/H200 time. Read onchain verdicts (Match, Mismatch, Insufficient Evidence) from AttestaRegistry, then quote, rent and pay in USDG through the Attesta MCP server.
-version: 0.1.0
+version: 0.2.0
 metadata:
   openclaw:
     homepage: https://www.attestagpu.xyz
