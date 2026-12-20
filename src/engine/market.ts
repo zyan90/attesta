@@ -1817,7 +1817,10 @@ export class Market {
       for (const s of job.streams.filter((x) => x.streamId && x.status !== 'cancelled' && x.status !== 'completed')) {
         const iv = s.kind === 'provider' ? job.intervals.find((i) => i.index === s.intervalIndex) : undefined;
         if (!all && iv?.state !== 'cancelled') continue;
-        const st = live.get(s.streamId!) ?? (await this.d.bull.getStream(s.streamId!));
+        // the reading taken above; a stream Timotheia could not be read for just now is skipped (a second
+        // call here would fail the whole view) and offered again on the next read
+        const st = live.get(s.streamId!);
+        if (!st) continue;
         if (st.status !== 'cancelled' && toRaw(st.unvested) > 0n && st.cancelTransaction) {
           actions.push({ kind: 'cancel', stream_key: s.key, stream_id: s.streamId!, transaction: st.cancelTransaction, why: `recover ${st.unvested} unvested USDG` });
         }

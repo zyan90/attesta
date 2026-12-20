@@ -127,3 +127,35 @@ test('funded_until, planned_until and spend_per_hour_usdg tell an agent when to 
     await w.close();
   }
 });
+
+test('while closing, a failed Timotheia read for one stream skips its cancel action instead of failing the view', async () => {
+  const w = await world();
+  try {
+    const prov = await w.addProvider();
+    const { job } = await launch(w);
+    await w.fund(job.id, job);
+    await prov.attestJob(job.id);
+    w.clock.advance(300);
+    const cpv: any = await w.buyer.client.spend.preview({ action: 'close', job_id: job.id });
+    const closed: any = await w.buyer.client.jobs.close(job.id, cpv.preview_id);
+    const cancels = closed.next_actions.filter((a: any) => a.kind === 'cancel');
+    assert.ok(cancels.length >= 2, 'every funded stream has a cancel action');
+    // Timotheia's API fails for one stream: the view still answers, with the other streams' cancels
+    const down = cancels[0].stream_id;
+    const get = w.bull.getStream.bind(w.bull);
+    w.bull.getStream = async (id: string) => {
+      if (id === down) throw new Error('Timotheia API 503');
+      return get(id);
+    };
+    const v: any = await w.buyer.client.jobs.get(job.id);
+    const after = v.next_actions.filter((a: any) => a.kind === 'cancel').map((a: any) => a.stream_id);
+    assert.ok(!after.includes(down), 'the unreadable stream is skipped for now');
+    assert.deepEqual(after.sort(), cancels.map((a: any) => a.stream_id).filter((id: string) => id !== down).sort());
+    // once Timotheia answers again, its cancel is offered again
+    w.bull.getStream = get;
+    const back: any = await w.buyer.client.jobs.get(job.id);
+    assert.ok(back.next_actions.some((a: any) => a.kind === 'cancel' && a.stream_id === down));
+  } finally {
+    await w.close();
+  }
+});
